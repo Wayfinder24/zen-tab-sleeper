@@ -1,0 +1,126 @@
+[
+  {
+    "type": "separator",
+    "label": "Timers & Limits"
+  },
+  {
+    "property": "zen-tab-sleeper.active-timeout",
+    "label": "Active workspace idle timeout (minutes, 0 = disabled)",
+    "type": "string",
+    "defaultValue": "30"
+  },
+  {
+    "property": "zen-tab-sleeper.background-enabled",
+    "label": "Unload tabs in background workspaces",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.background-timeout",
+    "label": "Background workspace idle timeout (minutes, 0 = disabled)",
+    "type": "string",
+    "defaultValue": "10"
+  },
+  {
+    "property": "zen-tab-sleeper.sweep-interval",
+    "label": "Sweep interval (seconds)",
+    "type": "string",
+    "defaultValue": "60"
+  },
+  {
+    "property": "zen-tab-sleeper.minimum-loaded",
+    "label": "Minimum loaded regular tabs to keep (all workspaces)",
+    "type": "string",
+    "defaultValue": "5"
+  },
+  {
+    "property": "zen-tab-sleeper.max-loaded",
+    "label": "Maximum loaded regular tabs before trimming oldest (0 = unlimited)",
+    "type": "string",
+    "defaultValue": "0"
+  },
+  {
+    "type": "separator",
+    "label": "Protections"
+  },
+  {
+    "property": "zen-tab-sleeper.protect-essentials",
+    "label": "Protect Essentials",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.protect-pinned",
+    "label": "Protect pinned tabs",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.protect-multiselected",
+    "label": "Protect split-view and multi-selected tabs",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.protect-media",
+    "label": "Protect audible, picture-in-picture, and sharing tabs",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.protect-devtools",
+    "label": "Protect tabs with DevTools open",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.ignore-private",
+    "label": "Do not auto-unload tabs in Private Browsing windows",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.persist-protection",
+    "label": "Remember per-tab protection across browser restarts",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "type": "separator",
+    "label": "Exceptions & Appearance"
+  },
+  {
+    "property": "zen-tab-sleeper.whitelist",
+    "label": "Domain whitelist (comma-separated, e.g. github.com, *.notion.so)",
+    "type": "string",
+    "defaultValue": ""
+  },
+  {
+    "property": "zen-tab-sleeper.respect-zen-excluded",
+    "label": "Also respect Zen's zen.tab-unloader.excluded-urls list",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "property": "zen-tab-sleeper.dim-unloaded",
+    "label": "Dim and desaturate unloaded tabs",
+    "type": "checkbox",
+    "defaultValue": true
+  },
+  {
+    "type": "separator",
+    "label": "Advanced"
+  },
+  {
+    "property": "zen-tab-sleeper.force-discard",
+    "label": "Force discard tabs with open dialogs (may lose unsaved work)",
+    "type": "checkbox",
+    "defaultValue": false
+  },
+  {
+    "property": "zen-tab-sleeper.debug",
+    "label": "Log sweep decisions to the Browser Console",
+    "type": "checkbox",
+    "defaultValue": false
+  }
+]

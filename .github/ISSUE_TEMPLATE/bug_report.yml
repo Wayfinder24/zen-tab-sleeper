@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report unexpected tab unloading, broken protections, or UI issues.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Switch workspace / wait ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: zen-version
+    attributes:
+      label: Zen Browser version & channel
+      placeholder: e.g. Zen 1.x.x (Release) or Zen Twilight
+    validations:
+      required: true
+
+  - type: input
+    id: mod-version
+    attributes:
+      label: Sine & Zen Tab Sleeper versions
+      placeholder: e.g. Sine x.x.x, Zen Tab Sleeper 1.0.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Browser Console logs (optional)
+      description: Enable "Log sweep decisions to the Browser Console" in Sine preferences, open Ctrl+Shift+J, and filter for [Zen Tab Sleeper].
+      render: text

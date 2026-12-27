@@ -1,0 +1,22 @@
+{
+  "id": "zen-tab-sleeper",
+  "name": "Zen Tab Sleeper",
+  "description": "Automatically unload inactive tabs across Zen workspaces.",
+  "version": "1.0.0",
+  "author": "Wayfinder24",
+  "homepage": "https://github.com/Wayfinder24/zen-tab-sleeper",
+  "readme": "README.md",
+  "fork": ["zen"],
+  "supportsUnload": true,
+  "createdAt": "2026-12-27T16:17:00Z",
+  "updatedAt": "2026-12-27T17:55:17Z",
+  "preferences": "preferences.json",
+  "style": {
+    "chrome": "userChrome.css"
+  },
+  "scripts": {
+    "zen-tab-sleeper.uc.mjs": {
+      "include": ["chrome://browser/content/browser.xhtml"]
+    }
+  }
+}

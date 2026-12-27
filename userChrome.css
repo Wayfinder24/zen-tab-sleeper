@@ -1,0 +1,50 @@
+/*
+ * Copyright (c) 2026 Wayfinder24
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+/* Protected tabs display a small amber badge anchored to the favicon so collapsed sidebars stay centered. */
+.tabbrowser-tab[data-zen-sleeper-protected="true"] .tab-icon-stack {
+  position: relative;
+}
+
+.tabbrowser-tab[data-zen-sleeper-protected="true"] .tab-icon-stack::after {
+  content: "";
+  position: absolute;
+  inset-block-end: -2px;
+  inset-inline-end: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: light-dark(#976500, #e5b95c);
+  box-shadow: 0 0 0 1.5px var(--zen-main-browser-background, var(--toolbar-bgcolor, #1c1b22));
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Unloaded background tabs appear colorless and semi-transparent (including on hover).
+ * Grayscale targets icons and labels rather than .tab-content so the amber protection badge keeps its color,
+ * and resetting child icon/label opacity avoids double-dimming when Firefox/Zen native fade-out prefs are active. */
+:root[data-zen-sleeper-dim] .tabbrowser-tab[pending]:not([selected]) .tab-content {
+  opacity: 0.3;
+}
+
+:root[data-zen-sleeper-dim] .tabbrowser-tab[pending]:not([selected]) :is(
+  .tab-icon-image,
+  .tab-icon-pending,
+  .tab-icon-overlay,
+  .tab-label-container
+) {
+  filter: grayscale(100%);
+}
+
+:root[data-zen-sleeper-dim] .tabbrowser-tab[pending]:not([selected]) :is(
+  .tab-icon-image,
+  .tab-icon-pending,
+  .tab-label
+) {
+  opacity: 1;
+}
