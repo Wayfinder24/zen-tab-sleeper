@@ -82,7 +82,7 @@
     "property": "zen-tab-sleeper.protect-synced",
     "label": "Protect tabs synced across multiple windows (workaround for Zen #17633)",
     "type": "checkbox",
-    "defaultValue": true
+    "defaultValue": false
   },
   {
     "property": "zen-tab-sleeper.ignore-private",

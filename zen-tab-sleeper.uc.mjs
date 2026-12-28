@@ -691,7 +691,7 @@ function readEvalConfig() {
     protectMultiselected: boolPref("protect-multiselected", true),
     protectMedia: boolPref("protect-media", true),
     protectDevtools: boolPref("protect-devtools", true),
-    protectSynced: boolPref("protect-synced", true),
+    protectSynced: boolPref("protect-synced", false),
     backgroundEnabled: boolPref("background-enabled", true),
     activeTimeout: numberPref("active-timeout", 30, 0),
     backgroundTimeout: numberPref("background-timeout", 10, 0),
@@ -877,7 +877,7 @@ function evaluateTab(tab, now, options = {}, config = readEvalConfig()) {
   if (config.protectDevtools && hasDevToolsOpen(tab)) {
     return reject("devtools open", "Protected (DevTools)");
   }
-  // Workaround for Zen #17633: discarding a tab synced with another open window can revert history.
+  // Opt-in workaround for Zen #17633: discarding a tab synced with another open window can revert history.
   if (config.protectSynced && tabCopies(tab, windows).length > 0) {
     return reject("synced across windows", "Protected (Synced across windows)");
   }

@@ -1885,12 +1885,12 @@ test("whitelist handles bare IPv6, IDN/punycode domains, and rejects malformed w
   assert.equal(rules.some(r => r.raw.includes("bad")), false);
 });
 
-test("protects tabs synced across multiple open windows by default (Zen #17633 workaround)", async () => {
+test("protects tabs synced across multiple open windows when the Zen #17633 workaround is enabled", async () => {
   const windows = [];
   const [page, copy] = syncedTab("t1", "https://synced.example/");
   const localOnly = idleTab("https://local.example/", { id: "local-1" });
-  const holder = openWindow(windows, [page, localOnly]);
-  const other = openWindow(windows, [copy]);
+  const holder = openWindow(windows, [page, localOnly], { "zen-tab-sleeper.protect-synced": true });
+  const other = openWindow(windows, [copy], { "zen-tab-sleeper.protect-synced": true });
 
   // Both windows report the synced protection status, and sweeps only unload the unsynced tab.
   assert.equal(openTabMenu(holder, page).status, "Status: Protected (Synced across windows)");
@@ -1903,6 +1903,18 @@ test("protects tabs synced across multiple open windows by default (Zen #17633 w
   // Once the other window closes, the tab is no longer synced across open windows and unloads normally.
   other.close();
   holder.discardedTabs.length = 0;
+  await holder.api.sweep({ manual: true });
+  assert.deepEqual(holder.discardedTabs.map(d => d.tab), [page]);
+});
+
+test("leaves synced tabs alone by default (the Zen #17633 workaround is opt-in)", async () => {
+  const windows = [];
+  const [page, copy] = syncedTab("t1", "https://synced.example/");
+  const holder = openWindow(windows, [page]);
+  openWindow(windows, [copy]);
+
+  assert.equal(openTabMenu(holder, page).status, "Status: Eligible to sleep on next sweep");
+
   await holder.api.sweep({ manual: true });
   assert.deepEqual(holder.discardedTabs.map(d => d.tab), [page]);
 });
