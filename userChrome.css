@@ -9,6 +9,7 @@
 /* Protected tabs display a small amber badge anchored to the favicon so collapsed sidebars stay centered. */
 .tabbrowser-tab[data-zen-sleeper-protected="true"] .tab-icon-stack {
   position: relative;
+  overflow: visible;
 }
 
 .tabbrowser-tab[data-zen-sleeper-protected="true"] .tab-icon-stack::after {
@@ -20,36 +21,46 @@
   height: 6px;
   border-radius: 50%;
   background-color: light-dark(#976500, #e5b95c);
-  box-shadow: 0 0 0 1.5px var(--toolbar-bgcolor, var(--zen-themed-toolbar-bg, #1c1b22));
+  box-shadow: 0 0 0 1.5px light-dark(#f0f0f4, #1c1b22);
   pointer-events: none;
   z-index: 2;
 }
 
 /* Unloaded background tabs appear colorless and semi-transparent, lifting slightly on hover for legibility.
- * Grayscale targets icons and labels rather than .tab-content so the amber protection badge keeps its color,
- * and resetting child icon/label opacity avoids double-dimming when Firefox/Zen native fade-out prefs are active.
- * With window sync, data-zen-sleeper-page says whether any window holds the page, which [pending] alone cannot. */
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is([pending]:not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]) .tab-content {
-  opacity: 0.3;
+ * Opacity and grayscale target icon/label children rather than .tab-content so the amber protection badge keeps
+ * its full color and opacity. !important overrides Firefox/Zen author fadeOutExplicitlyUnloadedTabs rules because
+ * Sine loads userChrome.css as a user sheet.
+ * With window sync, data-zen-sleeper-page says whether any window holds the page, which [pending]/[discarded] alone cannot. */
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]) .tab-content {
+  opacity: 1 !important;
 }
 
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is([pending]:not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):hover .tab-content {
-  opacity: 0.55;
-}
-
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is([pending]:not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]) :is(
-  .tab-icon-image,
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]) :is(
   .tab-icon-pending,
   .tab-icon-overlay,
   .tab-label-container
 ) {
-  filter: grayscale(100%);
+  opacity: 0.3 !important;
+  filter: grayscale(100%) !important;
 }
 
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is([pending]:not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]) :is(
-  .tab-icon-image,
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-pinned-changed="true"]:not([zen-essential]):has(.tab-reset-pin-button:hover)) .tab-icon-image {
+  opacity: 0.3 !important;
+  filter: grayscale(100%) !important;
+}
+
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):hover :is(
   .tab-icon-pending,
-  .tab-label
+  .tab-icon-overlay,
+  .tab-label-container
 ) {
-  opacity: 1;
+  opacity: 0.55 !important;
+}
+
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-pinned-changed="true"]:not([zen-essential]):has(.tab-reset-pin-button:hover)):hover .tab-icon-image {
+  opacity: 0.55 !important;
+}
+
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]) .tab-label {
+  opacity: 1 !important;
 }

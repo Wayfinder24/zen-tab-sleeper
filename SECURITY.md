@@ -8,7 +8,7 @@ Zen Tab Sleeper is a [Sine](https://github.com/CosmoCreeper/Sine) JavaScript mod
 - **Zero network requests** and no telemetry.
 - **Zero filesystem or process execution APIs.**
 - **Zero HTML injection or dynamic code evaluation sinks** (`innerHTML`, `eval`, `new Function`, etc.) — enforced automatically in CI via `scripts/check.mjs`.
-- **Limited browser touchpoints:** reads/writes `zen-tab-sleeper.*` preferences, reads `zen.tab-unloader.excluded-urls` and `browser.tabs.fadeOutUnloadedTabs`, stores optional per-tab protection flags in `SessionStore`, and unloads tabs via Zen/Firefox's native `prepareDiscardBrowser` and `discardBrowser` APIs.
+- **Limited browser touchpoints:** reads/writes `zen-tab-sleeper.*` preferences, reads `zen.tab-unloader.excluded-urls`, `browser.tabs.fadeOutUnloadedTabs`, and `browser.tabs.fadeOutExplicitlyUnloadedTabs`, inspects open windows/dialogs/DevTools/WebRTC state read-only (`Services.wm`, `getTabDialogBox`, `DevToolsShim`, `webrtcUI`, `PrivateBrowsingUtils`), stores optional per-tab protection flags in `SessionStore`, and unloads tabs via Zen/Firefox's native `prepareDiscardBrowser` and `discardBrowser` APIs.
 
 ## Supported Versions
 

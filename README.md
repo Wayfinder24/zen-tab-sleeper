@@ -12,7 +12,7 @@ No WebExtension overhead, no build step, no runtime dependencies, and full suppo
 
 ## Highlights
 
-- **Cross-workspace LRU eviction** — Sweeps every Zen workspace (including tabs inside Zen Folders), unloading background workspaces first and oldest-idle tabs first.
+- **Cross-workspace LRU eviction** — Sweeps every Zen workspace, unloading background workspaces first and oldest-idle tabs first (note: Zen pins tabs inside Zen Folders, so **Protect pinned tabs** keeps them loaded by default unless turned off).
 - **Zen-aware protections** — Respects Essentials, pinned tabs, Glance, placeholders, atomic split views, media/sharing grace periods, tabs marked not discardable, DevTools, Private Windows, and Zen's native exclusion list.
 - **Sleep & dialog safe** — Shifts idle timers across OS sleep/hibernate clock jumps and backs off for 15 minutes when the browser declines to unload a tab.
 - **Right-click control** — Adds a **Tab Sleeper** submenu to the tab context menu with live status, per-tab protection, one-click domain whitelisting, session pause, and manual sweeps.
@@ -36,8 +36,8 @@ No WebExtension overhead, no build step, no runtime dependencies, and full suppo
 - **Sweep cycle:** Inspects loaded tabs across all Zen workspaces (`gZenWorkspaces.allStoredTabs`, including Zen Folders) every **60 seconds** by default.
 - **Workspace timeouts:** Tabs idle for **30 minutes** (active workspace) or **10 minutes** (background workspaces) become eligible to unload. Set either timeout to `0` to disable timeout-based unloading for that scope; background workspace unloading also has its own toggle.
 - **Eviction order:** Eligible tabs are unloaded **background workspaces first, then oldest-idle first (LRU)** instead of arbitrary tab-strip order.
-- **Minimum loaded floor:** Keeps at least **5 loaded regular tabs** across all workspaces by default. Protected Essentials, protected pinned tabs, placeholders, Glance tabs, and the blank copies that window sync keeps for tabs shown in another window do not count toward this floor, so they cannot starve regular working tabs. With window sync and several windows open, each window keeps its own floor for the pages it holds.
-- **Optional loaded-tab cap:** **Maximum loaded regular tabs** (`0 = unlimited`) trims the oldest eligible tabs even before their idle timeout expires, while still respecting every protection and never dropping below the minimum-loaded floor. Under Zen's window sync, both the minimum floor and maximum cap apply per window for the pages that window holds.
+- **Minimum loaded floor:** During Tab Sleeper's own sweeps, keeps at least **5 loaded regular tabs** across all workspaces by default. Protected Essentials, protected pinned tabs, placeholders, Glance tabs, and the blank copies that window sync keeps for tabs shown in another window do not count toward this floor, so they cannot starve regular working tabs. With window sync and several windows open, each window keeps its own floor for the pages it holds.
+- **Optional loaded-tab cap:** **Maximum loaded regular tabs** (`0 = unlimited`) trims the oldest eligible tabs even before their idle timeout expires during Tab Sleeper's own sweeps, while still respecting every protection and never dropping below the minimum-loaded floor. Under Zen's window sync, both the minimum floor and maximum cap apply per window for the pages that window holds. Neither the floor nor the cap constrains Firefox's independent low-memory tab unloader, which can still unload tabs below those counts under OS memory pressure and does not honor Tab Sleeper's per-tab protection or domain whitelist.
 - **OS sleep/hibernate protection:** When the system clock jumps forward while asleep, tracked idle timestamps shift forward by the sleep duration so waking your machine does not immediately unload active tabs.
 - **Declined-unload backoff:** If the browser declines to discard a tab (for example, due to a `beforeunload` handler or open dialog when force-discard is off), that tab enters a **15-minute cooldown** instead of being flushed every sweep. Selecting or restoring the tab, changing its URL, or running a manual sweep clears the cooldown.
 
@@ -49,8 +49,8 @@ No WebExtension overhead, no build step, no runtime dependencies, and full suppo
 - **Atomic split views:** Because Zen unloads an entire split view when any pane is discarded, disabling split-view protection only unloads a split when *every* loaded pane is eligible, flushes `SessionStore` state on all panes before discarding, and ensures the group will not drop loaded tabs below the floor. Because Zen force-discards the other panes itself, a split is left loaded when any pane would show a leave-page prompt (even with force discard on) or has a dialog open (unless force discard is on). Switching away from a split view stamps all sibling panes.
 - **Per-tab protection:** Right-click any tab → **Tab Sleeper → Protect Tab from Auto-Unload**. Protected tabs show a small amber dot on the favicon (anchored to `.tab-icon-stack`, keeping collapsed sidebars centered) and persist across restarts via `SessionStore` by default. With Zen's window sync, protecting a tab in one window protects it in every synced window.
 - **Domain whitelist:** Comma- or newline-separated hostnames, IPv6 literals, or subdomain wildcards using `*.` (e.g., `github.com, *.notion.so, localhost`). Pasted URLs and IDNs are normalized to their hostname. Wildcards match subdomains only, not the apex domain. Zen's legacy `zen.tab-unloader.excluded-urls` list is also respected by default when present (matched by hostname).
-- **Dim and desaturate unloaded tabs (on by default):** Makes unloaded background tabs colorless (grayscale) and semi-transparent (30% opacity, lifting slightly to 55% on hover for legibility) so they stand out clearly from loaded tabs while keeping the amber protection badge in color. With window sync, every synced window dims a tab according to whether its page is loaded in any of them. If `browser.tabs.fadeOutUnloadedTabs` is also enabled, tabs may appear extra dim depending on theme overrides.
-- **Force discard (off by default):** Unforced discard respects Firefox's unload checks. Enabling force discard can dismiss open dialogs and lose unsaved work.
+- **Dim and desaturate unloaded tabs (on by default):** Makes unloaded background tabs colorless (grayscale) and semi-transparent (30% opacity, lifting slightly to 55% on hover for legibility) so they stand out clearly from loaded tabs while keeping the amber protection badge in color. With window sync, every synced window dims a tab according to whether its page is loaded in any of them. If `browser.tabs.fadeOutUnloadedTabs` or `browser.tabs.fadeOutExplicitlyUnloadedTabs` is also enabled, tabs may appear extra dim depending on theme overrides.
+- **Force discard (off by default):** Overrides Firefox's open-dialog block (dismissing open dialogs and potentially losing unsaved work). It does not bypass `beforeunload` / `permitUnload` refusals.
 
 > **Zen Window Sync workaround ([zen-browser/desktop#17633](https://github.com/zen-browser/desktop/issues/17633)):** Unloading a synced tab in one window via `gBrowser.discardBrowser` and later navigating it in another synced window can cause Zen's docshell swap to revert the tab's session history to the pre-unload page. **Protect tabs synced across multiple windows** is an opt-in workaround (off by default) for builds that still have the bug—single-window users and unsynced tabs are unaffected. The fix is upstream in [zen-browser/desktop#17635](https://github.com/zen-browser/desktop/pull/17635) (commit `74c6c8f`), so enable it only on Zen builds older than the one that includes it, and drop it once you're past.
 
@@ -79,8 +79,8 @@ All preferences live under Sine's mod settings (`zen-tab-sleeper.*` in `about:co
 | Unload tabs in background workspaces | `On` | Enable automatic unloading in non-active workspaces. |
 | Background workspace idle timeout | `10` min | Minutes before background-workspace tabs sleep (`0` = disabled). |
 | Sweep interval | `60` sec | How often the mod checks for idle tabs (minimum `1` sec). |
-| Minimum loaded regular tabs | `5` | Minimum regular tabs kept loaded across all workspaces. |
-| Maximum loaded regular tabs | `0` | Optional hard cap before trimming oldest eligible tabs (`0` = unlimited). |
+| Minimum loaded regular tabs | `5` | Minimum regular tabs kept loaded across all workspaces during Tab Sleeper sweeps (does not constrain Firefox's low-memory unloader). |
+| Maximum loaded regular tabs | `0` | Optional cap before trimming oldest eligible tabs during Tab Sleeper sweeps (`0` = unlimited). |
 | Protect Essentials | `On` | Keep Zen Essentials loaded. |
 | Protect pinned tabs | `On` | Keep pinned tabs loaded. Essentials follow their own setting. |
 | Protect split-view and multi-selected tabs | `On` | Keep split views and multi-selected tabs loaded. |
@@ -92,7 +92,7 @@ All preferences live under Sine's mod settings (`zen-tab-sleeper.*` in `about:co
 | Domain whitelist | *(empty)* | Comma- or newline-separated domains or `*.domain` wildcards. |
 | Respect Zen's legacy excluded URLs | `On` | Also honor `zen.tab-unloader.excluded-urls` when present (matched by hostname). |
 | Dim and desaturate unloaded tabs | `On` | Make unloaded background tabs grayscale and semi-transparent (30% opacity, 55% on hover). |
-| Force discard tabs with open dialogs | `Off` | Bypass Firefox's dialog/unload checks (may lose unsaved work). |
+| Force discard tabs with open dialogs | `Off` | Override Firefox's open-dialog block (may lose unsaved work; does not bypass `beforeunload` refusals). |
 | Log sweep decisions to Browser Console | `Off` | Verbose `[Zen Tab Sleeper]` logging for troubleshooting. |
 
 ---
@@ -101,7 +101,7 @@ All preferences live under Sine's mod settings (`zen-tab-sleeper.*` in `about:co
 
 ### Automated Checks & Tests
 
-Run the zero-dependency validation checks (syntax, manifest/preference integrity, and chrome-context security guardrails) and unit test suite (requires Node 18+):
+Run the zero-dependency validation checks (syntax, manifest/preference integrity, and chrome-context security guardrails) and unit test suite (requires Node 22+):
 
 ```bash
 node scripts/check.mjs
@@ -118,7 +118,7 @@ node --test
    git config core.hooksPath .githooks
    ```
 
-   Bump `version` in `theme.json` on each release so Sine detects the update (or run `node scripts/update-theme-timestamp.mjs` manually at any time).
+   Sine detects updates by comparing `updatedAt` in `theme.json` (not `version`). Bump `version` on each release for clarity, and let the pre-commit hook update `updatedAt` (or run `node scripts/update-theme-timestamp.mjs` manually at any time).
 
 ---
 
