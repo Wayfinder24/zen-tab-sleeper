@@ -13,7 +13,7 @@ No WebExtension overhead, no build step, no runtime dependencies, and full suppo
 ## Highlights
 
 - **Cross-workspace LRU eviction** — Sweeps every Zen workspace (including tabs inside Zen Folders), unloading background workspaces first and oldest-idle tabs first.
-- **Zen-aware protections** — Respects Essentials, pinned tabs, Glance, placeholders, atomic split views, media/sharing grace periods, DevTools, Private Windows, and Zen's native exclusion list.
+- **Zen-aware protections** — Respects Essentials, pinned tabs, Glance, placeholders, atomic split views, media/sharing grace periods, tabs marked not discardable, DevTools, Private Windows, and Zen's native exclusion list.
 - **Sleep & dialog safe** — Shifts idle timers across OS sleep/hibernate clock jumps and backs off for 15 minutes when the browser declines to unload a tab.
 - **Right-click control** — Adds a **Tab Sleeper** submenu to the tab context menu with live status, per-tab protection, one-click domain whitelisting, session pause, and manual sweeps.
 
@@ -36,21 +36,23 @@ No WebExtension overhead, no build step, no runtime dependencies, and full suppo
 - **Sweep cycle:** Inspects loaded tabs across all Zen workspaces (`gZenWorkspaces.allStoredTabs`, including Zen Folders) every **60 seconds** by default.
 - **Workspace timeouts:** Tabs idle for **30 minutes** (active workspace) or **10 minutes** (background workspaces) become eligible to unload. Set either timeout to `0` to disable timeout-based unloading for that scope; background workspace unloading also has its own toggle.
 - **Eviction order:** Eligible tabs are unloaded **background workspaces first, then oldest-idle first (LRU)** instead of arbitrary tab-strip order.
-- **Minimum loaded floor:** Keeps at least **5 loaded regular tabs** across all workspaces by default. Protected Essentials, protected pinned tabs, placeholders, and Glance tabs do not count toward this floor, so they cannot starve regular working tabs.
-- **Optional loaded-tab cap:** **Maximum loaded regular tabs** (`0 = unlimited`) trims the oldest eligible tabs even before their idle timeout expires, while still respecting every protection and never dropping below the minimum-loaded floor.
+- **Minimum loaded floor:** Keeps at least **5 loaded regular tabs** across all workspaces by default. Protected Essentials, protected pinned tabs, placeholders, Glance tabs, and the blank copies that window sync keeps for tabs shown in another window do not count toward this floor, so they cannot starve regular working tabs. With window sync and several windows open, each window keeps its own floor for the pages it holds.
+- **Optional loaded-tab cap:** **Maximum loaded regular tabs** (`0 = unlimited`) trims the oldest eligible tabs even before their idle timeout expires, while still respecting every protection and never dropping below the minimum-loaded floor. Under Zen's window sync, both the minimum floor and maximum cap apply per window for the pages that window holds.
 - **OS sleep/hibernate protection:** When the system clock jumps forward while asleep, tracked idle timestamps shift forward by the sleep duration so waking your machine does not immediately unload active tabs.
 - **Declined-unload backoff:** If the browser declines to discard a tab (for example, due to a `beforeunload` handler or open dialog when force-discard is off), that tab enters a **15-minute cooldown** instead of being flushed every sweep. Selecting or restoring the tab, changing its URL, or running a manual sweep clears the cooldown.
 
 ### Protections & Exceptions
 
-- **Always protected:** The selected tab, any tab visible on screen in the active split view or Glance (`zenModeActive`), already-unloaded or loading tabs, Zen placeholders and Glance tabs, and internal/unsupported URLs (`about:`, `chrome:`, `moz-extension:`, `view-source:`, `file:`, `data:`, `blob:`, `javascript:`).
-- **Protected by default (configurable):** Essentials, pinned tabs, split-view and multi-selected tabs, audible/PiP/sharing/WebRTC tabs, tabs with DevTools open, and Private Browsing windows.
-- **Media grace period:** When audio, Picture-in-Picture, or screen/camera sharing stops, the tab's idle timer restarts from that moment so pausing playback never triggers an immediate unload.
-- **Atomic split views:** Because Zen unloads an entire split view when any pane is discarded, disabling split-view protection only unloads a split when *every* loaded pane is eligible, flushes `SessionStore` state on all panes before discarding, and ensures the group will not drop loaded tabs below the floor. Switching away from a split view stamps all sibling panes.
-- **Per-tab protection:** Right-click any tab → **Tab Sleeper → Protect Tab from Auto-Unload**. Protected tabs show a small amber dot on the favicon (anchored to `.tab-icon-stack`, keeping collapsed sidebars centered) and persist across restarts via `SessionStore` by default.
-- **Domain whitelist:** Comma- or newline-separated hostnames, IPv6 literals, or subdomain wildcards using `*.` (e.g., `github.com, *.notion.so, localhost`). Pasted URLs are normalized to their hostname. Wildcards match subdomains only, not the apex domain. Zen's native `zen.tab-unloader.excluded-urls` list is also respected by default.
-- **Dim and desaturate unloaded tabs (on by default):** Makes unloaded background tabs colorless (grayscale) and semi-transparent (30% opacity), including on hover, so they stand out clearly from loaded tabs while keeping the amber protection badge in color. If `browser.tabs.fadeOutUnloadedTabs` is also enabled, tabs may appear extra dim depending on theme overrides.
+- **Always protected:** The selected tab, any tab visible on screen in the active split view or Glance (`zenModeActive`), already-unloaded or loading tabs, tabs marked not discardable (for example by an extension using `autoDiscardable: false`), Zen placeholders and Glance tabs, and internal/unsupported URLs (`about:`, `chrome:`, `moz-extension:`, `view-source:`, `file:`, `data:`, `blob:`, `javascript:`).
+- **Protected by default (configurable):** Essentials, pinned tabs, split-view and multi-selected tabs, audible/PiP/sharing tabs, tabs with an open WebRTC connection or stream, tabs with DevTools open, tabs synced across multiple open windows, and Private Browsing windows.
+- **Media grace period:** When audio, Picture-in-Picture, screen/camera sharing, or a WebRTC connection stops, the tab's idle timer restarts from that moment so pausing playback never triggers an immediate unload.
+- **Atomic split views:** Because Zen unloads an entire split view when any pane is discarded, disabling split-view protection only unloads a split when *every* loaded pane is eligible, flushes `SessionStore` state on all panes before discarding, and ensures the group will not drop loaded tabs below the floor. Because Zen force-discards the other panes itself, a split is left loaded when any pane would show a leave-page prompt (even with force discard on) or has a dialog open (unless force discard is on). Switching away from a split view stamps all sibling panes.
+- **Per-tab protection:** Right-click any tab → **Tab Sleeper → Protect Tab from Auto-Unload**. Protected tabs show a small amber dot on the favicon (anchored to `.tab-icon-stack`, keeping collapsed sidebars centered) and persist across restarts via `SessionStore` by default. With Zen's window sync, protecting a tab in one window protects it in every synced window.
+- **Domain whitelist:** Comma- or newline-separated hostnames, IPv6 literals, or subdomain wildcards using `*.` (e.g., `github.com, *.notion.so, localhost`). Pasted URLs and IDNs are normalized to their hostname. Wildcards match subdomains only, not the apex domain. Zen's legacy `zen.tab-unloader.excluded-urls` list is also respected by default when present (matched by hostname).
+- **Dim and desaturate unloaded tabs (on by default):** Makes unloaded background tabs colorless (grayscale) and semi-transparent (30% opacity, lifting slightly to 55% on hover for legibility) so they stand out clearly from loaded tabs while keeping the amber protection badge in color. With window sync, every synced window dims a tab according to whether its page is loaded in any of them. If `browser.tabs.fadeOutUnloadedTabs` is also enabled, tabs may appear extra dim depending on theme overrides.
 - **Force discard (off by default):** Unforced discard respects Firefox's unload checks. Enabling force discard can dismiss open dialogs and lose unsaved work.
+
+> **Zen Window Sync workaround ([zen-browser/desktop#17633](https://github.com/zen-browser/desktop/issues/17633)):** Unloading a synced tab in one window via `gBrowser.discardBrowser` and later navigating it in another synced window can cause Zen's docshell swap to revert the tab's session history to the pre-unload page. **Protect tabs synced across multiple windows** is enabled by default to prevent this—single-window users and unsynced tabs are unaffected, and you can disable the workaround once your Zen build includes the upstream fix.
 
 ### Context Menu (**Tab Sleeper**)
 
@@ -61,7 +63,7 @@ Right-click any tab and open **Tab Sleeper**:
 | **Status** | Live status for the clicked tab (e.g. `Sleeps in ~14m`, `Protected (Pinned)`, `Whitelisted (*.notion.so)`). |
 | **Protect Tab from Auto-Unload** | Toggles per-tab protection (persisted across restarts by default). |
 | **Whitelist / Remove `<domain>`** | Adds or removes the tab's exact hostname, or shows the matching wildcard / Zen rule. |
-| **Pause Auto-Unloading** | Pauses automatic sweeps for the current window session. |
+| **Pause Auto-Unloading** | Pauses automatic sweeps in every window until you resume or close the browser. |
 | **Sweep Idle Tabs Now** | Runs an immediate sweep respecting timeouts, protections, and the minimum-loaded floor (bypasses pause, Private Window skipping, and decline cooldowns). |
 | **Unload Other Tabs in Workspace** | Immediately unloads eligible tabs in the active workspace, bypassing timeouts and the minimum-loaded floor while still respecting all protections. |
 
@@ -76,19 +78,20 @@ All preferences live under Sine's mod settings (`zen-tab-sleeper.*` in `about:co
 | Active workspace idle timeout | `30` min | Minutes before active-workspace tabs sleep (`0` = disabled). |
 | Unload tabs in background workspaces | `On` | Enable automatic unloading in non-active workspaces. |
 | Background workspace idle timeout | `10` min | Minutes before background-workspace tabs sleep (`0` = disabled). |
-| Sweep interval | `60` sec | How often the mod checks for idle tabs. |
+| Sweep interval | `60` sec | How often the mod checks for idle tabs (minimum `1` sec). |
 | Minimum loaded regular tabs | `5` | Minimum regular tabs kept loaded across all workspaces. |
 | Maximum loaded regular tabs | `0` | Optional hard cap before trimming oldest eligible tabs (`0` = unlimited). |
 | Protect Essentials | `On` | Keep Zen Essentials loaded. |
-| Protect pinned tabs | `On` | Keep pinned tabs loaded. |
+| Protect pinned tabs | `On` | Keep pinned tabs loaded. Essentials follow their own setting. |
 | Protect split-view and multi-selected tabs | `On` | Keep split views and multi-selected tabs loaded. |
-| Protect audible, PiP, and sharing tabs | `On` | Keep media and screen/camera-sharing tabs loaded (with post-stop grace period). |
+| Protect audible, PiP, sharing, and WebRTC tabs | `On` | Keep media, screen/camera-sharing, and WebRTC tabs loaded (with post-stop grace period). |
 | Protect tabs with DevTools open | `On` | Keep tabs with an active DevTools toolbox loaded. |
+| Protect tabs synced across multiple windows | `On` | Skip unloading tabs that have a synced copy in another open window (workaround for Zen `#17633`). |
 | Ignore Private Browsing windows | `On` | Skip automatic unloading in Private Windows. |
 | Remember per-tab protection across restarts | `On` | Persist per-tab protection via `SessionStore`. |
 | Domain whitelist | *(empty)* | Comma- or newline-separated domains or `*.domain` wildcards. |
-| Respect Zen's excluded URLs | `On` | Also honor `zen.tab-unloader.excluded-urls`. |
-| Dim and desaturate unloaded tabs | `On` | Make unloaded background tabs grayscale and semi-transparent (30% opacity). |
+| Respect Zen's legacy excluded URLs | `On` | Also honor `zen.tab-unloader.excluded-urls` when present (matched by hostname). |
+| Dim and desaturate unloaded tabs | `On` | Make unloaded background tabs grayscale and semi-transparent (30% opacity, 55% on hover). |
 | Force discard tabs with open dialogs | `Off` | Bypass Firefox's dialog/unload checks (may lose unsaved work). |
 | Log sweep decisions to Browser Console | `Off` | Verbose `[Zen Tab Sleeper]` logging for troubleshooting. |
 

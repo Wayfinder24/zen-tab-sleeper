@@ -88,9 +88,50 @@ check("Manifest validity (theme.json)", () => {
   }
 
   assert(
+    theme.name.length <= 25,
+    `theme.json name "${theme.name}" exceeds 25 characters (${theme.name.length})`
+  );
+  assert(
+    theme.description.length <= 100,
+    `theme.json description exceeds 100 characters (${theme.description.length})`
+  );
+  assert(
     /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(theme.version),
     `theme.json version "${theme.version}" is not valid SemVer`
   );
+  if (theme.fork !== undefined) {
+    assert(
+      Array.isArray(theme.fork) &&
+        theme.fork.length > 0 &&
+        theme.fork.every(item => typeof item === "string" && item.trim().length > 0),
+      "theme.json fork must be a non-empty array of non-empty strings"
+    );
+  }
+  if (theme.supportsUnload !== undefined) {
+    assert(typeof theme.supportsUnload === "boolean", "theme.json supportsUnload must be a boolean");
+  }
+  if (theme.ai !== undefined) {
+    assert(
+      theme.ai === "yes" || theme.ai === "no" || typeof theme.ai === "boolean",
+      `theme.json ai must be "yes", "no", or boolean (got ${JSON.stringify(theme.ai)})`
+    );
+  }
+  if (theme.scripts !== undefined) {
+    assert(
+      theme.scripts && typeof theme.scripts === "object" && !Array.isArray(theme.scripts),
+      "theme.json scripts must be an object"
+    );
+    for (const [scriptPath, config] of Object.entries(theme.scripts)) {
+      assert(
+        config &&
+          typeof config === "object" &&
+          Array.isArray(config.include) &&
+          config.include.length > 0 &&
+          config.include.every(item => typeof item === "string" && item.trim().length > 0),
+        `theme.json scripts["${scriptPath}"].include must be a non-empty array of strings`
+      );
+    }
+  }
 
   const isoUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
   for (const field of ["createdAt", "updatedAt"]) {
@@ -130,11 +171,16 @@ check("Preferences schema & drift (preferences.json <-> zen-tab-sleeper.uc.mjs)"
   const prefs = JSON.parse(readUtf8("preferences.json"));
   assert(Array.isArray(prefs), "preferences.json must be an array");
 
+  const allowedPrefTypes = new Set(["checkbox", "dropdown", "string", "separator", "text"]);
   const declared = new Set();
   for (const [index, entry] of prefs.entries()) {
     assert(entry && typeof entry === "object", `preferences.json[${index}] must be an object`);
     assert(typeof entry.label === "string" && entry.label.trim().length > 0, `preferences.json[${index}] missing label`);
-    if (entry.type === "separator") continue;
+    assert(
+      allowedPrefTypes.has(entry.type),
+      `preferences.json[${index}] has unsupported type "${entry.type}"`
+    );
+    if (entry.type === "separator" || entry.type === "text") continue;
 
     assert(
       typeof entry.property === "string" && entry.property.startsWith(PREF_PREFIX),
@@ -147,6 +193,30 @@ check("Preferences schema & drift (preferences.json <-> zen-tab-sleeper.uc.mjs)"
       Object.prototype.hasOwnProperty.call(entry, "defaultValue"),
       `preferences.json[${index}] (${entry.property}) missing defaultValue`
     );
+    if (entry.type === "checkbox") {
+      assert(
+        typeof entry.defaultValue === "boolean",
+        `preferences.json[${index}] (${entry.property}) checkbox defaultValue must be a boolean`
+      );
+    } else if (entry.type === "string") {
+      assert(
+        typeof entry.defaultValue === "string",
+        `preferences.json[${index}] (${entry.property}) string defaultValue must be a string`
+      );
+    } else if (entry.type === "dropdown") {
+      assert(
+        Array.isArray(entry.options) &&
+          entry.options.length > 0 &&
+          entry.options.every(opt => opt && typeof opt.label === "string" && opt.value !== undefined),
+        `preferences.json[${index}] (${entry.property}) dropdown must define valid options`
+      );
+    }
+    if (entry.placeholder !== undefined) {
+      assert(
+        typeof entry.placeholder === "string",
+        `preferences.json[${index}] (${entry.property}) placeholder must be a string`
+      );
+    }
   }
 
   const script = stripJsComments(readUtf8("zen-tab-sleeper.uc.mjs"));
@@ -241,6 +311,20 @@ check("CSS attribute contract (userChrome.css <-> zen-tab-sleeper.uc.mjs)", () =
   assert(
     neverSet.length === 0,
     `userChrome.css styles attributes the script never sets: ${neverSet.join(", ")}`
+  );
+
+  // Also verify any explicit attribute values matched in CSS appear as string literals in the script.
+  const cssValuePattern = /\[(data-zen-sleeper-[a-z0-9-]+)="([^"]+)"\]/g;
+  const missingValues = [];
+  for (const match of cssCode.matchAll(cssValuePattern)) {
+    const [, attr, val] = match;
+    if (!scriptCode.includes(`"${val}"`) && !scriptCode.includes(`'${val}'`)) {
+      missingValues.push(`${attr}="${val}"`);
+    }
+  }
+  assert(
+    missingValues.length === 0,
+    `userChrome.css matches attribute values not found in script: ${missingValues.join(", ")}`
   );
 });
 
