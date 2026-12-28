@@ -16,16 +16,25 @@ concurrency:
 
 jobs:
   verify:
-    name: Checks & Tests (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    name: Checks & Tests (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node: ["20", "22"]
+        include:
+          - os: ubuntu-latest
+            node: "22"
+          - os: ubuntu-latest
+            node: "24"
+          - os: windows-latest
+            node: "22"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -34,6 +43,13 @@ jobs:
 
       - name: Run static, manifest & security checks
         run: node scripts/check.mjs
+
+      - name: Check theme.json updatedAt when script changed
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '22'
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: node scripts/check-updated-at.mjs
 
       - name: Run unit test suite
         run: node --test

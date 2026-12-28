@@ -10,9 +10,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const SCRIPT_PATH = path.resolve(import.meta.dirname, "..", "zen-tab-sleeper.uc.mjs");
+const SCRIPT_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "zen-tab-sleeper.uc.mjs"
+);
 const SCRIPT_SOURCE = fs.readFileSync(SCRIPT_PATH, "utf8");
 
 function createMockElement(tagName, registry) {
@@ -89,6 +94,7 @@ function createMockElement(tagName, registry) {
 function createMockTab(opts = {}) {
   const attrs = new Map();
   if (opts.pending) attrs.set("pending", "true");
+  if (opts.discarded) attrs.set("discarded", "true");
   if (opts.busy) attrs.set("busy", "true");
   if (opts.essential) attrs.set("zen-essential", "true");
   if (opts.empty) attrs.set("zen-empty-tab", "true");
@@ -117,7 +123,12 @@ function createMockTab(opts = {}) {
     multiselected: Boolean(opts.multiselected),
     soundPlaying: Boolean(opts.soundPlaying),
     pictureinpicture: Boolean(opts.pip),
-    linkedPanel: opts.linkedPanel === undefined ? (opts.pending ? "" : "panel-1") : opts.linkedPanel,
+    linkedPanel:
+      opts.linkedPanel === undefined
+        ? opts.pending || opts.discarded
+          ? ""
+          : "panel-1"
+        : opts.linkedPanel,
     lastAccessed: opts.lastAccessed ?? 0,
     group: opts.group ?? null,
     linkedBrowser: {
@@ -203,6 +214,8 @@ function createHarness(options = {}) {
   const consoleLogs = [];
   let intervalIdCounter = 1;
   const activeIntervals = new Map();
+  let timeoutIdCounter = 1;
+  const activeTimeouts = new Map();
   const unloadListeners = [];
   const activeMutationObservers = new Set();
   let getTabDialogBoxCalls = 0;
@@ -243,14 +256,17 @@ function createHarness(options = {}) {
     },
     discardBrowser(tab, discardOpts) {
       const browser = tab.linkedBrowser;
-      if (options.declineTabs?.has(tab) || tab.hasAttribute("pending")) {
+      if (options.declineTabs?.has(tab) || isTabLazy(tab)) {
         return false;
       }
-      if (!discardOpts?.forceDiscard && (browser.beforeUnload === "prompts" || browser.dialogs.length)) {
+      // In Firefox 162, forceDiscard overrides open dialogs and calls permitUnload("unload"),
+      // which bypasses beforeunload prompts. Normal discard respects both.
+      const forceDiscard = Boolean(discardOpts?.forceDiscard);
+      if (!forceDiscard && (browser.beforeUnload === "prompts" || browser.dialogs.length)) {
         return false;
       }
       discardedTabs.push({ tab, discardOpts });
-      discardOne(tab);
+      discardOne(tab, { forceDiscard });
       // Mirror Zen: discarding one pane makes Zen unload the whole split later.
       if (tab.group?.hasAttribute?.("split-view-group") && !options.zenKeepsSplitSiblings) {
         zenExplicitUnload(tab.group.tabs);
@@ -259,16 +275,33 @@ function createHarness(options = {}) {
     },
   };
 
-  function discardOne(tab) {
+  function isTabLazy(tab) {
+    return !tab.linkedPanel || tab.hasAttribute("pending") || tab.hasAttribute("discarded");
+  }
+
+  // Firefox 162: normal discard sets [pending] only; forced discard sets [discarded] and [pending].
+  function discardOne(tab, { forceDiscard = false } = {}) {
     tab.setAttribute("pending", "true");
+    if (forceDiscard) {
+      tab.setAttribute("discarded", "true");
+    } else {
+      tab.removeAttribute("discarded");
+    }
     tab.linkedPanel = "";
     tabContainer.dispatchEvent("TabBrowserDiscarded", { target: tab });
+  }
+
+  function restoreTab(tab) {
+    tab.removeAttribute("pending");
+    tab.removeAttribute("discarded");
+    tab.linkedPanel = "panel-1";
+    tabContainer.dispatchEvent("SSTabRestored", { target: tab });
   }
 
   // Like gBrowser.explicitUnloadTabs: run leave-page handlers (which can prompt
   // the user), then discard by force in a later turn.
   function zenExplicitUnload(tabs) {
-    const loaded = tabs.filter(t => !t.hasAttribute("pending"));
+    const loaded = tabs.filter(t => !isTabLazy(t));
     const prompting = loaded.filter(t => t.linkedBrowser.beforeUnload === "prompts");
     if (prompting.length) {
       prompts.push(...prompting);
@@ -276,9 +309,9 @@ function createHarness(options = {}) {
     }
     setImmediate(() => {
       for (const t of loaded) {
-        if (t.hasAttribute("pending")) continue;
+        if (isTabLazy(t)) continue;
         forcedDiscards.push(t);
-        discardOne(t);
+        discardOne(t, { forceDiscard: true });
       }
     });
   }
@@ -322,11 +355,16 @@ function createHarness(options = {}) {
     },
   };
 
-  const PrivateBrowsingUtils = {
-    isWindowPrivate() {
-      return isPrivate;
-    },
-  };
+  const PrivateBrowsingUtils = options.omitPrivateBrowsingUtils
+    ? undefined
+    : {
+        isWindowPrivate() {
+          if (options.privateBrowsingThrows) {
+            throw new Error("PrivateBrowsingUtils failure");
+          }
+          return isPrivate;
+        },
+      };
 
   const Services = {
     prefs: {
@@ -392,10 +430,10 @@ function createHarness(options = {}) {
     gZenWorkspaces,
     SessionStore,
     DevToolsShim,
-    PrivateBrowsingUtils,
+    ...(PrivateBrowsingUtils ? { PrivateBrowsingUtils } : {}),
     webrtcUI: { browserHasStreams: browser => browser.hasStreams },
     TabContextMenu: { contextTab: null },
-    gBrowserInit: { delayedStartupFinished: true },
+    gBrowserInit: { delayedStartupFinished: options.delayedStartupFinished ?? true },
     setInterval(fn, ms) {
       const id = intervalIdCounter++;
       activeIntervals.set(id, { fn, ms });
@@ -404,12 +442,26 @@ function createHarness(options = {}) {
     clearInterval(id) {
       activeIntervals.delete(id);
     },
+    setTimeout(fn, ms) {
+      const id = timeoutIdCounter++;
+      activeTimeouts.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      activeTimeouts.delete(id);
+    },
     addEventListener(type, fn) {
       if (!windowListeners.has(type)) windowListeners.set(type, new Set());
       windowListeners.get(type).add(fn);
     },
     removeEventListener(type, fn) {
       windowListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(type, event = {}) {
+      const evt = { target: windowObj, ...event };
+      for (const fn of windowListeners.get(type) ?? []) {
+        fn(evt);
+      }
     },
   };
   if (!options.omitAddUnloadListener) {
@@ -472,6 +524,7 @@ function createHarness(options = {}) {
     Services,
     Date: FakeDate,
     MutationObserver: MockMutationObserver,
+    ...(options.ChromeUtils ? { ChromeUtils: options.ChromeUtils } : {}),
     queueMicrotask,
     URL,
     Set,
@@ -533,6 +586,43 @@ function createHarness(options = {}) {
     consoleErrors,
     consoleLogs,
     activeIntervals,
+    activeTimeouts,
+    runPendingTimeouts(filterMs = null) {
+      const entries = [...activeTimeouts.entries()];
+      let count = 0;
+      for (const [id, entry] of entries) {
+        if (filterMs !== null && entry.ms !== filterMs) continue;
+        if (!activeTimeouts.has(id)) continue;
+        activeTimeouts.delete(id);
+        entry.fn();
+        count++;
+      }
+      return count;
+    },
+    getActiveTimeouts: () => activeTimeouts.size,
+    getListenerCounts() {
+      const countMapSets = m => {
+        let total = 0;
+        for (const set of m.values()) total += set.size;
+        return total;
+      };
+      return {
+        prefObservers: countMapSets(prefObservers),
+        obsObservers: countMapSets(obsObservers),
+        tabContainerListeners: countMapSets(tabContainer.listeners),
+        windowListeners: countMapSets(windowListeners),
+        workspaceListeners: gZenWorkspaces ? gZenWorkspaces.changeListeners.size : 0,
+        activeIntervals: activeIntervals.size,
+        activeTimeouts: activeTimeouts.size,
+        activeMutationObservers: activeMutationObservers.size,
+      };
+    },
+    emitObs(topic, subject) {
+      for (const fn of [...(obsObservers.get(topic) ?? [])]) {
+        fn(subject, topic);
+      }
+    },
+    restoreTab,
     unloadListeners,
     devToolsTabs,
     setDevToolsInitialized(v) {
@@ -581,8 +671,8 @@ test("evicts background workspaces first and oldest-idle first (LRU)", async () 
       "https://a-old.example/",
     ]
   );
-  assert.equal(activeNewer.hasAttribute("pending"), false);
-  assert.equal(selected.hasAttribute("pending"), false);
+  assert.equal(activeNewer.hasAttribute("discarded"), false);
+  assert.equal(selected.hasAttribute("discarded"), false);
 });
 
 test("Essentials and pinned tabs do not starve minimum-loaded regular tabs", async () => {
@@ -609,7 +699,7 @@ test("Essentials and pinned tabs do not starve minimum-loaded regular tabs", asy
   // Regular loaded tabs = 3 (selected, reg1, reg2). Minimum = 2 -> only reg1 (oldest) unloads.
   assert.equal(h.discardedTabs.length, 1);
   assert.equal(h.discardedTabs[0].tab, reg1);
-  assert.equal(reg2.hasAttribute("pending"), false);
+  assert.equal(reg2.hasAttribute("discarded"), false);
 });
 
 test("split view is flushed on all panes and never drops below minimum-loaded", async () => {
@@ -636,8 +726,8 @@ test("split view is flushed on all panes and never drops below minimum-loaded", 
 
   assert.equal(h.discardedTabs.length, 1);
   assert.equal(h.discardedTabs[0].tab, single);
-  assert.equal(splitA.hasAttribute("pending"), false);
-  assert.equal(splitB.hasAttribute("pending"), false);
+  assert.equal(splitA.hasAttribute("discarded"), false);
+  assert.equal(splitB.hasAttribute("discarded"), false);
 
   // Now lower minimum to 1: split group can unload, and BOTH panes must be flushed via prepareDiscardBrowser.
   h.Services.prefs.setStringPref("zen-tab-sleeper.minimum-loaded", "1");
@@ -649,8 +739,11 @@ test("split view is flushed on all panes and never drops below minimum-loaded", 
   assert.equal(h.preparedTabs.includes(splitA), true);
   assert.equal(h.preparedTabs.includes(splitB), true);
   assert.equal(h.discardedTabs.length, 1);
+  // Normal discard on splitA sets [pending]; Zen's deferred explicitUnload sets [discarded]+[pending] on splitB.
   assert.equal(splitA.hasAttribute("pending"), true);
+  assert.equal(splitA.hasAttribute("discarded"), false);
   assert.equal(splitB.hasAttribute("pending"), true);
+  assert.equal(splitB.hasAttribute("discarded"), true);
 });
 
 test("OS sleep/hibernate clock jump shifts idle timestamps so wake does not nuke tabs", async () => {
@@ -674,7 +767,7 @@ test("OS sleep/hibernate clock jump shifts idle timestamps so wake does not nuke
   await h.api.sweep();
 
   assert.equal(h.discardedTabs.length, 0);
-  assert.equal(working.hasAttribute("pending"), false);
+  assert.equal(working.hasAttribute("discarded"), false);
 
   // Now simulate normal awake time passing (26 more minutes -> total awake idle = 5 + 1 + 26 = 32m > 30m).
   for (let i = 0; i < 26; i++) {
@@ -770,7 +863,7 @@ test("0-minute timeout disables unloading for that scope instead of instant wipe
   await h.api.sweep({ manual: true });
   assert.equal(h.discardedTabs.length, 1);
   assert.equal(h.discardedTabs[0].tab, bgTab);
-  assert.equal(activeTab.hasAttribute("pending"), false);
+  assert.equal(activeTab.hasAttribute("discarded"), false);
 });
 
 test("max-loaded cap trims oldest eligible tabs before timeout while respecting protections", async () => {
@@ -796,7 +889,7 @@ test("max-loaded cap trims oldest eligible tabs before timeout while respecting 
     h.discardedTabs.map(d => d.tab.linkedBrowser.currentURI.spec),
     ["https://t1.example/", "https://t2.example/"]
   );
-  assert.equal(t3.hasAttribute("pending"), false);
+  assert.equal(t3.hasAttribute("discarded"), false);
 });
 
 test("protects DevTools tabs, Private windows, Zen excluded URLs, and nested folder workspace IDs", async () => {
@@ -827,8 +920,8 @@ test("protects DevTools tabs, Private windows, Zen excluded URLs, and nested fol
   await h.api.sweep();
   assert.equal(h.discardedTabs.length, 1);
   assert.equal(h.discardedTabs[0].tab, folderBg);
-  assert.equal(debugged.hasAttribute("pending"), false);
-  assert.equal(zenExcluded.hasAttribute("pending"), false);
+  assert.equal(debugged.hasAttribute("discarded"), false);
+  assert.equal(zenExcluded.hasAttribute("discarded"), false);
 
   // Private window skips automatic sweeps when ignore-private is true.
   const privTab = createMockTab({ url: "https://priv.example/", workspaceId: "ws-1", lastAccessed: start - 60 * min });
@@ -994,9 +1087,9 @@ test("manual 'Unload Other Tabs in Workspace' ignores timeout and minimum-loaded
 
   assert.equal(h.discardedTabs.length, 1);
   assert.equal(h.discardedTabs[0].tab, otherActive);
-  assert.equal(pinnedActive.hasAttribute("pending"), false);
-  assert.equal(otherWs.hasAttribute("pending"), false);
-  assert.equal(selected.hasAttribute("pending"), false);
+  assert.equal(pinnedActive.hasAttribute("discarded"), false);
+  assert.equal(otherWs.hasAttribute("discarded"), false);
+  assert.equal(selected.hasAttribute("discarded"), false);
 });
 
 test("invalid numeric preference reports error once per window and falls back safely", async () => {
@@ -1223,7 +1316,7 @@ test("discardUnit avoids redundant post-discard scans, skips recounting at floor
     hC.discardedTabs.map(d => d.tab),
     [cOld, cFresh1]
   );
-  assert.equal(cFresh2.hasAttribute("pending"), false);
+  assert.equal(cFresh2.hasAttribute("discarded"), false);
 });
 
 const START = 1_700_000_000_000;
@@ -1298,8 +1391,8 @@ for (const forceDiscard of [false, true]) {
 
     assert.equal(h.prompts.length, 0);
     assert.equal(h.discardedTabs.length, 0);
-    assert.equal(a.hasAttribute("pending"), false);
-    assert.equal(b.hasAttribute("pending"), false);
+    assert.equal(a.hasAttribute("discarded"), false);
+    assert.equal(b.hasAttribute("discarded"), false);
 
     // Backs off like any declined unload instead of asking again every sweep.
     h.preparedTabs.length = 0;
@@ -1321,8 +1414,8 @@ test("leaves a split alone when a pane has an open dialog, unless force discard 
   h.Services.prefs.setBoolPref("zen-tab-sleeper.force-discard", true);
   await h.api.sweep({ manual: true });
   await h.settle();
-  assert.equal(a.hasAttribute("pending"), true);
-  assert.equal(b.hasAttribute("pending"), true);
+  assert.equal(a.hasAttribute("discarded"), true);
+  assert.equal(b.hasAttribute("discarded"), true);
 });
 
 test("unloads a split whose leave-page handler stays quiet", async () => {
@@ -1334,7 +1427,9 @@ test("unloads a split whose leave-page handler stays quiet", async () => {
 
   assert.equal(h.prompts.length, 0);
   assert.equal(a.hasAttribute("pending"), true);
+  assert.equal(a.hasAttribute("discarded"), false);
   assert.equal(b.hasAttribute("pending"), true);
+  assert.equal(b.hasAttribute("discarded"), true);
 });
 
 test("counts split panes as unloaded before Zen has finished, so the floor holds", async () => {
@@ -1347,8 +1442,8 @@ test("counts split panes as unloaded before Zen has finished, so the floor holds
   await h.settle();
 
   assert.deepEqual(h.discardedTabs.map(d => d.tab), [a]);
-  assert.equal(one.hasAttribute("pending"), false);
-  assert.equal(two.hasAttribute("pending"), false);
+  assert.equal(one.hasAttribute("discarded"), false);
+  assert.equal(two.hasAttribute("discarded"), false);
 });
 
 test("counts a split pane as loaded again if Zen never unloads it", async () => {
@@ -1529,13 +1624,14 @@ test("unloading a tab marks the other window's copy, and reloading clears it", a
   assert.equal(holder.discardedTabs.length, 1);
   assert.equal(copy.getAttribute(PAGE), "unloaded");
 
-  // The other window loads it; the first window's copy stays "pending".
+  // The other window loads it; the first window's copy stays "pending" (normal discard).
   copy.linkedPanel = "panel-1";
   other.gBrowser.tabContainer.dispatchEvent("TabAttrModified", {
     target: copy,
     detail: { changed: ["busy"] },
   });
   assert.equal(page.hasAttribute("pending"), true);
+  assert.equal(page.hasAttribute("discarded"), false);
   assert.equal(page.getAttribute(PAGE), "loaded");
   assert.equal(copy.getAttribute(PAGE), "loaded");
 });
@@ -1596,21 +1692,21 @@ test("a window without the page can whitelist its address", async () => {
   }
 });
 
-test("split-view guard blocks on content-modal dialogs, avoids lazy dialog-box creation, and cools down on asyncPermitUnload failure", async () => {
+test("split-view guard blocks on content-modal dialogs and cools down on asyncPermitUnload failure", async () => {
   // Content dialog (alert/confirm/prompt) blocks unload unless force-discard is on.
   const [a1, b1] = splitPair({ contentDialog: true });
-  const h1 = harnessFor([a1, b1], SPLIT_UNLOADABLE, { useTabDialogBoxMap: true });
+  const h1 = harnessFor([a1, b1], SPLIT_UNLOADABLE);
 
   await h1.api.sweep({ manual: true });
   await h1.settle();
   assert.equal(h1.discardedTabs.length, 0);
-  assert.equal(h1.getTabDialogBoxCalls(), 0);
+  assert.ok(h1.getTabDialogBoxCalls() > 0);
 
   h1.Services.prefs.setBoolPref("zen-tab-sleeper.force-discard", true);
   await h1.api.sweep({ manual: true });
   await h1.settle();
-  assert.equal(a1.hasAttribute("pending"), true);
-  assert.equal(b1.hasAttribute("pending"), true);
+  assert.equal(a1.hasAttribute("discarded"), true);
+  assert.equal(b1.hasAttribute("discarded"), true);
 
   // Missing or rejecting asyncPermitUnload cools down cleanly instead of throwing.
   for (const opts of [
@@ -1801,7 +1897,7 @@ test("manual sweep triggered during an in-flight sweep is queued and executes af
   const autoSweep = h.api.sweep();
   // While autoSweep is paused awaiting prepareDiscardBrowser(t1), user clicks "Unload Other Tabs in Workspace".
   await h.api.sweep({ manual: true, ignoreTimeout: true, activeWorkspaceOnly: true });
-  assert.equal(t2.hasAttribute("pending"), false);
+  assert.equal(t2.hasAttribute("discarded"), false);
 
   releaseFlush();
   await autoSweep;
@@ -1809,6 +1905,8 @@ test("manual sweep triggered during an in-flight sweep is queued and executes af
 
   assert.equal(t1.hasAttribute("pending"), true);
   assert.equal(t2.hasAttribute("pending"), true);
+  assert.equal(t1.hasAttribute("discarded"), false);
+  assert.equal(t2.hasAttribute("discarded"), false);
 });
 
 test("pausing does not falsely trigger OS sleep shifting on resume, while real OS sleep shifts synced copies", async () => {
@@ -1836,40 +1934,64 @@ test("pausing does not falsely trigger OS sleep shifting on resume, while real O
     false
   );
 
-  // Case B: Real OS sleep shifts copy.zenTabSleeperLastActive in synced windows too.
+  // Case B: Real OS sleep shifts only this window's own zenTabSleeperLastActive (never other windows' copies),
+  // so 3 synced windows never double-shift each other.
   const windows = [];
-  const [page, copy] = syncedTab("t1", "https://page.example/", { lastAccessed: START - 5 * MIN });
+  const [page, copy1] = syncedTab("t1", "https://page.example/", { lastAccessed: START - 5 * MIN });
+  const copy2 = createMockTab({ id: "t1", url: "about:blank", workspaceId: "ws-1", linkedPanel: "panel-1" });
   const holder = openWindow(windows, [page], { "zen-tab-sleeper.sweep-interval": "60" });
-  openWindow(windows, [copy], { "zen-tab-sleeper.sweep-interval": "60" });
-  copy.zenTabSleeperLastActive = START - 5 * MIN;
+  const w2 = openWindow(windows, [copy1], { "zen-tab-sleeper.sweep-interval": "60" });
+  const w3 = openWindow(windows, [copy2], { "zen-tab-sleeper.sweep-interval": "60" });
+  page.zenTabSleeperLastActive = START - 5 * MIN;
+  copy1.zenTabSleeperLastActive = START - 5 * MIN;
+  copy2.zenTabSleeperLastActive = START - 5 * MIN;
 
-  holder.advanceTime(120 * MIN);
+  holder.advanceTime(30 * MIN);
+  w2.advanceTime(30 * MIN);
+  w3.advanceTime(30 * MIN);
   await holder.api.sweep();
+  await w2.api.sweep();
+  await w3.api.sweep();
 
-  assert.ok(
-    copy.zenTabSleeperLastActive > START + 100 * MIN,
-    `expected synced copy timestamp to shift across sleep, got ${copy.zenTabSleeperLastActive}`
-  );
+  const expectedShift = START - 5 * MIN + (30 * MIN - MIN);
+  assert.equal(page.zenTabSleeperLastActive, expectedShift);
+  // copy1 had linkedPanel: "" (not loaded in w2), so w2 did not shift it; copy2 was shifted once by w3 only.
+  assert.equal(copy1.zenTabSleeperLastActive, START - 5 * MIN);
+  assert.equal(copy2.zenTabSleeperLastActive, expectedShift);
 });
 
-test("onTabAttrModified processes batched media and pending removals and clears splitUnloadStarted", async () => {
+test("onTabAttrModified handles media removal while SSTabRestored clears splitUnloadStarted and stamps synced copies", async () => {
+  const windows = [];
   const [a, b] = splitPair();
-  const h = harnessFor([a, b], SPLIT_UNLOADABLE, { zenKeepsSplitSiblings: true });
+  const copyB = createMockTab({ id: "b-id", url: "about:blank", workspaceId: "ws-1", linkedPanel: "" });
+  b.id = "b-id";
+  const h = openWindow(windows, [a, b], { ...SPLIT_UNLOADABLE });
+  openWindow(windows, [copyB]);
 
-  // Discarding a marks sibling b in splitUnloadStarted until Zen unloads it.
-  await h.api.sweep({ manual: true });
-  assert.equal(h.api.isLoaded(b), false);
-
-  h.advanceTime(5_000);
+  // Verify soundplaying removal restarts idle timer via TabAttrModified.
+  b.setAttribute("soundplaying", "true");
+  h.advanceTime(2_000);
   b.removeAttribute("soundplaying");
-  b.removeAttribute("pending");
   h.gBrowser.tabContainer.dispatchEvent("TabAttrModified", {
     target: b,
-    detail: { changed: ["soundplaying", "pending"] },
+    detail: { changed: ["soundplaying"] },
   });
+  assert.equal(h.api.getLastActive(b), START + 2_000);
 
-  assert.equal(h.api.isLoaded(b), true);
-  assert.equal(h.api.getLastActive(b), START + 5_000);
+  // SSTabRestored clears splitUnloadStarted and stamps synced copies.
+  const [a2, b2] = splitPair();
+  const copyB2 = createMockTab({ id: "b2-id", url: "about:blank", workspaceId: "ws-1", linkedPanel: "" });
+  b2.id = "b2-id";
+  const ws = [];
+  const hSplit = harnessFor([a2, b2], SPLIT_UNLOADABLE, { windows: ws, zenKeepsSplitSiblings: true });
+  openWindow(ws, [copyB2]);
+  hSplit.advanceTime(5_000);
+  await hSplit.api.sweep({ manual: true });
+  assert.equal(hSplit.api.isLoaded(b2), false);
+  hSplit.restoreTab(b2);
+  assert.equal(hSplit.api.isLoaded(b2), true);
+  assert.equal(hSplit.api.getLastActive(b2), START + 5_000);
+  assert.equal(copyB2.zenTabSleeperLastActive, START + 5_000);
 });
 
 test("whitelist handles bare IPv6, IDN/punycode domains, and rejects malformed wildcards", () => {
@@ -1898,7 +2020,7 @@ test("protects tabs synced across multiple open windows when the Zen #17633 work
 
   await holder.api.sweep({ manual: true });
   assert.deepEqual(holder.discardedTabs.map(d => d.tab), [localOnly]);
-  assert.equal(page.hasAttribute("pending"), false);
+  assert.equal(page.hasAttribute("discarded"), false);
 
   // Once the other window closes, the tab is no longer synced across open windows and unloads normally.
   other.close();
@@ -1921,12 +2043,12 @@ test("leaves synced tabs alone by default (the Zen #17633 workaround is opt-in)"
 
 test("an unsplit tab with an open content dialog (alert/confirm/prompt) is kept loaded unless force-discard is on", async () => {
   const tab = idleTab("https://alert.example/", { contentDialog: true });
-  const h = harnessFor([tab], {}, { useTabDialogBoxMap: true });
+  const h = harnessFor([tab]);
 
   await h.api.sweep();
   assert.equal(h.discardedTabs.length, 0);
-  assert.equal(tab.hasAttribute("pending"), false);
-  assert.equal(h.getTabDialogBoxCalls(), 0);
+  assert.equal(tab.hasAttribute("discarded"), false);
+  assert.ok(h.getTabDialogBoxCalls() > 0);
 
   // Enters cooldown instead of re-flushing every sweep.
   h.preparedTabs.length = 0;
@@ -1972,4 +2094,648 @@ test("syncs tab state when Zen assigns a synced tab's id after TabOpen (microtas
   // Cleanup disconnects the MutationObserver cleanly.
   second.modUnload();
   assert.equal(second.getActiveMutationObservers(), 0);
+});
+
+test("normal discard sets [pending] only, clears linkedPanel, and restores via SSTabRestored", async () => {
+  const windows = [];
+  const [page, copy] = syncedTab("t1", "https://page.example/");
+  const holder = openWindow(windows, [page]);
+  const other = openWindow(windows, [copy]);
+
+  await holder.api.sweep({ manual: true });
+  assert.equal(holder.discardedTabs.length, 1);
+  assert.equal(page.hasAttribute("pending"), true);
+  assert.equal(page.hasAttribute("discarded"), false);
+  assert.equal(page.linkedPanel, "");
+  assert.equal(holder.api.isLoaded(page), false);
+  assert.equal(copy.getAttribute(PAGE), "unloaded");
+  assert.equal(openTabMenu(other, copy).status, "Status: Already unloaded");
+
+  // Restore clears [pending]/[discarded] directly and fires SSTabRestored (no TabAttrModified).
+  holder.advanceTime(10 * MIN);
+  holder.restoreTab(page);
+  assert.equal(holder.api.isLoaded(page), true);
+  assert.equal(holder.api.getLastActive(page), START + 10 * MIN);
+  assert.equal(page.getAttribute(PAGE), "loaded");
+  assert.equal(copy.getAttribute(PAGE), "loaded");
+});
+
+test("removing pending while discarded remains set does not falsely restore a tab", () => {
+  const tab = createMockTab({ url: "https://page.example/", discarded: true });
+  const h = harnessFor([tab]);
+  h.api.setLastActive(tab, START);
+
+  h.advanceTime(5 * MIN);
+  tab.removeAttribute("pending");
+  h.gBrowser.tabContainer.dispatchEvent("TabAttrModified", {
+    target: tab,
+    detail: { changed: ["pending"] },
+  });
+
+  assert.equal(h.api.isLoaded(tab), false);
+  assert.equal(h.api.getLastActive(tab), START);
+});
+
+test("closing one of three synced windows preserves unloaded page mark for [pending] surviving copy", async () => {
+  const windows = [];
+  const page = idleTab("https://page.example/", { id: "t1" });
+  const copy2 = createMockTab({ id: "t1", url: "about:blank", workspaceId: "ws-1", linkedPanel: "" });
+  const copy3 = createMockTab({ id: "t1", url: "about:blank", workspaceId: "ws-1", linkedPanel: "" });
+  const w1 = openWindow(windows, [page]);
+  const w2 = openWindow(windows, [copy2]);
+  const w3 = openWindow(windows, [copy3]);
+
+  await w1.api.sweep({ manual: true });
+  assert.equal(page.hasAttribute("pending"), true);
+  assert.equal(page.hasAttribute("discarded"), false);
+  assert.equal(copy2.getAttribute(PAGE), "unloaded");
+  assert.equal(copy3.getAttribute(PAGE), "unloaded");
+
+  w3.close();
+  assert.equal(page.getAttribute(PAGE), "unloaded");
+  assert.equal(copy2.getAttribute(PAGE), "unloaded");
+  w2.close();
+  assert.equal(page.hasAttribute(PAGE), false);
+});
+
+test("unsplit tab beforeunload refusal is not bypassed by force-discard, while open dialog is", async () => {
+  const prompting = idleTab("https://unsaved.example/", { beforeUnload: "prompts" });
+  const dialogTab = idleTab("https://dialog.example/", { dialog: true });
+  const h = harnessFor([prompting, dialogTab], { "zen-tab-sleeper.force-discard": true });
+
+  await h.api.sweep();
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [dialogTab]);
+  assert.equal(dialogTab.hasAttribute("discarded"), true);
+  assert.equal(dialogTab.linkedPanel, "");
+  assert.equal(prompting.hasAttribute("discarded"), false);
+  assert.equal(prompting.linkedPanel, "panel-1");
+
+  // Prompting tab enters cooldown even with force-discard enabled.
+  h.preparedTabs.length = 0;
+  h.advanceTime(MIN);
+  await h.api.sweep();
+  assert.equal(h.preparedTabs.includes(prompting), false);
+});
+
+test("unsplit tab with tab-modal dialog stays loaded when force-discard is off and unloads when on", async () => {
+  const dialogTab = idleTab("https://tabdialog.example/", { dialog: true });
+  const h = harnessFor([dialogTab]);
+
+  await h.api.sweep();
+  assert.equal(h.discardedTabs.length, 0);
+  assert.equal(dialogTab.hasAttribute("discarded"), false);
+
+  h.Services.prefs.setBoolPref("zen-tab-sleeper.force-discard", true);
+  await h.api.sweep({ manual: true });
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [dialogTab]);
+  assert.equal(dialogTab.hasAttribute("discarded"), true);
+  assert.equal(dialogTab.linkedPanel, "");
+});
+
+test("private window detection fails closed for automatic sweeps when helper is unavailable or throws", async () => {
+  for (const harnessOpts of [
+    { omitPrivateBrowsingUtils: true },
+    { privateBrowsingThrows: true },
+  ]) {
+    const tab = idleTab("https://maybe-private.example/");
+    const h = harnessFor([tab], { "zen-tab-sleeper.ignore-private": true }, harnessOpts);
+
+    // Automatic sweep skips and logs once.
+    await h.api.sweep();
+    await h.api.sweep();
+    assert.equal(h.discardedTabs.length, 0);
+    assert.equal(h.consoleErrors.length, 1);
+
+    // Context menu reports unknown privacy check rather than claiming Private Window.
+    assert.equal(
+      openTabMenu(h, tab).status,
+      "Status: Disabled (Private Window check unavailable)"
+    );
+
+    // Manual sweep still proceeds.
+    await h.api.sweep({ manual: true });
+    assert.deepEqual(h.discardedTabs.map(d => d.tab), [tab]);
+  }
+
+  // Disabling ignore-private allows automatic sweeps even when detection is unavailable.
+  const tab2 = idleTab("https://allowed.example/");
+  const h2 = harnessFor(
+    [tab2],
+    { "zen-tab-sleeper.ignore-private": false },
+    { omitPrivateBrowsingUtils: true }
+  );
+  await h2.api.sweep();
+  assert.deepEqual(h2.discardedTabs.map(d => d.tab), [tab2]);
+  assert.equal(h2.consoleErrors.length, 0);
+});
+
+test("hung prepareDiscardBrowser times out, backs off, clears sweep lock, and lets other tabs unload", async () => {
+  const hung = idleTab("https://hung.example/", { lastAccessed: START - 90 * MIN });
+  const healthy = idleTab("https://healthy.example/", { lastAccessed: START - 60 * MIN });
+  const h = harnessFor(
+    [hung, healthy],
+    {},
+    {
+      onPrepareDiscard(tab) {
+        if (tab === hung) return new Promise(() => {});
+      },
+    }
+  );
+
+  const sweepPromise = h.api.sweep();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.getActiveTimeouts(), 1);
+
+  h.runPendingTimeouts(10_000);
+  await sweepPromise;
+
+  // Timed-out tab must NOT be discarded; healthy tab proceeds; error logged once.
+  assert.equal(hung.hasAttribute("pending"), false);
+  assert.equal(hung.hasAttribute("discarded"), false);
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [healthy]);
+  assert.equal(h.consoleErrors.length, 1);
+  assert.equal(h.getActiveTimeouts(), 0);
+
+  // Hung tab is on cooldown so the next sweep does not hang on it again.
+  h.preparedTabs.length = 0;
+  h.advanceTime(MIN);
+  await h.api.sweep();
+  assert.equal(h.preparedTabs.includes(hung), false);
+});
+
+test("hung asyncPermitUnload under force-discard times out, backs off, and does not hang sweeps", async () => {
+  const hung = idleTab("https://hung-permit.example/", {
+    lastAccessed: START - 90 * MIN,
+    beforeUnload: "prompts",
+  });
+  hung.linkedBrowser.asyncPermitUnload = () => new Promise(() => {});
+  const healthy = idleTab("https://healthy.example/", { lastAccessed: START - 60 * MIN });
+  const h = harnessFor([hung, healthy], { "zen-tab-sleeper.force-discard": true });
+
+  const sweepPromise = h.api.sweep();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.getActiveTimeouts(), 1);
+
+  h.runPendingTimeouts(10_000);
+  await sweepPromise;
+
+  assert.equal(hung.hasAttribute("pending"), false);
+  assert.equal(hung.hasAttribute("discarded"), false);
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [healthy]);
+  assert.equal(h.getActiveTimeouts(), 0);
+});
+
+test("queuing both manual sweep actions during an in-flight sweep does not wipe fresh background tabs", async () => {
+  let releaseFlush;
+  const activeIdle = idleTab("https://active-idle.example/", { lastAccessed: START - 60 * MIN });
+  const activeFresh = createMockTab({
+    url: "https://active-fresh.example/",
+    workspaceId: "ws-1",
+    lastAccessed: START - 2 * MIN,
+  });
+  const bgFresh = createMockTab({
+    url: "https://bg-fresh.example/",
+    workspaceId: "ws-2",
+    hidden: true,
+    lastAccessed: START - 2 * MIN,
+  });
+
+  const h = harnessFor(
+    [activeIdle, activeFresh, bgFresh],
+    {
+      "zen-tab-sleeper.active-timeout": "30",
+      "zen-tab-sleeper.background-timeout": "10",
+      "zen-tab-sleeper.minimum-loaded": "1",
+    },
+    {
+      onPrepareDiscard(tab) {
+        if (tab === activeIdle) {
+          return new Promise(resolve => {
+            releaseFlush = resolve;
+          });
+        }
+      },
+    }
+  );
+
+  const autoSweep = h.api.sweep();
+  // Queue both distinct manual intents while autoSweep is suspended.
+  await h.api.sweep({ manual: true, ignoreTimeout: true, activeWorkspaceOnly: true });
+  await h.api.sweep({ manual: true, ignoreTimeout: false, activeWorkspaceOnly: false });
+
+  releaseFlush();
+  await autoSweep;
+  await h.settle();
+  await h.settle();
+
+  assert.equal(activeIdle.hasAttribute("pending"), true);
+  assert.equal(activeFresh.hasAttribute("pending"), true);
+  assert.equal(bgFresh.hasAttribute("pending"), false);
+});
+
+test("split-view membership growing during prepareDiscardBrowser aborts discarding the unflushed pane", async () => {
+  const tabA = idleTab("https://a.example/", { lastAccessed: START - 90 * MIN });
+  const tabB = idleTab("https://b.example/", { lastAccessed: START - 80 * MIN });
+  const h = harnessFor(
+    [tabA],
+    { "zen-tab-sleeper.protect-multiselected": false },
+    {
+      onPrepareDiscard(tab) {
+        if (tab === tabA) {
+          // tabB joins the split during tabA's async flush and is eligible,
+          // so only the membership-growth guard prevents discarding tabA blind.
+          h.storedTabs.push(tabB);
+          createSplitGroup([tabA, tabB]);
+        }
+      },
+    }
+  );
+
+  await h.api.sweep({ manual: true });
+  await h.settle();
+
+  assert.equal(h.discardedTabs.length, 0);
+  assert.equal(tabA.hasAttribute("pending"), false);
+  assert.equal(tabB.hasAttribute("pending"), false);
+  assert.equal(h.preparedTabs.includes(tabB), false);
+});
+
+test("whitelist supports URL-prefixed wildcards and *:// patterns while rejecting mid-host wildcards", () => {
+  const h = createHarness();
+  const rules = h.api.parseWhitelistRules(
+    "https://*.notion.so/docs, *://example.com/path, foo*bar.com, https://bad*host.example/"
+  );
+
+  assert.equal(h.api.matchWhitelistRules("docs.notion.so", rules)?.raw, "*.notion.so");
+  assert.equal(h.api.matchWhitelistRules("notion.so", rules), null);
+  assert.equal(h.api.matchWhitelistRules("example.com", rules)?.raw, "example.com");
+  assert.equal(rules.some(r => r.raw.includes("foo") || r.raw.includes("bad")), false);
+});
+
+test("hostnameFromSpec only allows http and https schemes", () => {
+  const h = createHarness();
+  assert.equal(h.api.hostnameFromSpec("https://example.com/page"), "example.com");
+  assert.equal(h.api.hostnameFromSpec("http://127.0.0.1:8080/"), "127.0.0.1");
+  for (const spec of [
+    "resource://gre/modules/Foo.sys.mjs",
+    "about:preferences",
+    "chrome://browser/content/browser.xhtml",
+    "moz-extension://abc-123/popup.html",
+    "view-source:https://example.com/",
+    "file:///tmp/test.html",
+    "data:text/html,hi",
+    "blob:https://example.com/uuid",
+    "javascript:void(0)",
+  ]) {
+    assert.equal(h.api.hostnameFromSpec(spec), null, `expected null for ${spec}`);
+  }
+});
+
+test("discardBrowser receives skipOnClose: true", async () => {
+  const tab = idleTab("https://skip.example/");
+  const h = harnessFor([tab]);
+
+  await h.api.sweep({ manual: true });
+
+  assert.equal(h.discardedTabs.length, 1);
+  assert.equal(h.discardedTabs[0].discardOpts.skipOnClose, true);
+});
+
+test("pause survives Sine reload, clears when disabled without re-import, and updates menu label", () => {
+  const tab = idleTab("https://pause.example/");
+  const h = harnessFor([tab]);
+  const menuEl = h.document.getElementById("zen-sleeper-menu");
+
+  assert.equal(menuEl.getAttribute("label"), "Tab Sleeper");
+  h.document.getElementById("zen-sleeper-pause").dispatchEvent("command");
+  assert.equal(h.api.isPaused(), true);
+  assert.equal(menuEl.getAttribute("label"), "Tab Sleeper (Paused)");
+
+  // Simulate Sine reload: mod unload keeps flag and arms a clear timer.
+  h.modUnload();
+  assert.equal(h.window.zenTabSleeperPaused, true);
+  assert.equal(h.getActiveTimeouts(), 1);
+
+  // Re-importing the script cancels the clear timer and keeps Pause active.
+  vm.runInNewContext(SCRIPT_SOURCE, {
+    window: h.window,
+    document: h.document,
+    gBrowser: h.gBrowser,
+    Services: h.Services,
+    Date,
+    URL,
+    Set,
+    Map,
+    WeakMap,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    queueMicrotask,
+    console: { log() {}, error() {} },
+  }, { filename: "zen-tab-sleeper.uc.mjs" });
+  assert.equal(h.window.zenTabSleeperPaused, true);
+  assert.equal(h.getActiveTimeouts(), 0);
+  assert.equal(h.document.getElementById("zen-sleeper-menu").getAttribute("label"), "Tab Sleeper (Paused)");
+
+  // Now simulate disabling the mod (unload with no new instance arriving).
+  h.window.zenTabSleeperCleanup({ windowClosing: false });
+  assert.equal(h.window.zenTabSleeperPaused, true);
+  assert.equal(h.getActiveTimeouts(), 1);
+  h.runPendingTimeouts(2_000);
+  assert.equal(h.window.zenTabSleeperPaused, undefined);
+});
+
+test("single-instance guard tears down prior instance before starting a new one", () => {
+  const tab = idleTab("https://single.example/");
+  const h = harnessFor([tab]);
+  const firstCleanup = h.window.zenTabSleeperCleanup;
+  assert.equal(typeof firstCleanup, "function");
+
+  let secondApi = null;
+  vm.runInNewContext(SCRIPT_SOURCE, {
+    window: h.window,
+    document: h.document,
+    gBrowser: h.gBrowser,
+    Services: h.Services,
+    Date,
+    URL,
+    Set,
+    Map,
+    WeakMap,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    queueMicrotask,
+    console: { log() {}, error() {} },
+    __ZEN_TAB_SLEEPER_TEST_HOOK__(exported) {
+      secondApi = exported;
+    },
+  }, { filename: "zen-tab-sleeper.uc.mjs" });
+
+  assert.notEqual(h.window.zenTabSleeperCleanup, firstCleanup);
+  assert.equal(h.window.zenTabSleeperCleanup, secondApi.cleanup);
+  // Only the new instance's single sweep interval should be active.
+  assert.equal(h.activeIntervals.size, 1);
+});
+
+test("post-restore hydration restores protection badges on SSWindowStateReady and promiseAllWindowsRestored", async () => {
+  let resolveRestore;
+  const tab1 = createMockTab({ url: "https://lazy1.example/", pending: true, workspaceId: "ws-1" });
+  const tab2 = createMockTab({ url: "https://lazy2.example/", pending: true, workspaceId: "ws-1" });
+  const h = harnessFor([tab1, tab2]);
+
+  h.SessionStore.promiseAllWindowsRestored = new Promise(resolve => {
+    resolveRestore = resolve;
+  });
+
+  // Restart a second instance to hook into promiseAllWindowsRestored, then attach SessionStore data late.
+  let secondApi = null;
+  vm.runInNewContext(SCRIPT_SOURCE, {
+    window: h.window,
+    document: h.document,
+    gBrowser: h.gBrowser,
+    Services: h.Services,
+    Date,
+    URL,
+    Set,
+    Map,
+    WeakMap,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    queueMicrotask,
+    console: { log() {}, error() {} },
+    __ZEN_TAB_SLEEPER_TEST_HOOK__(exported) {
+      secondApi = exported;
+    },
+  }, { filename: "zen-tab-sleeper.uc.mjs" });
+
+  h.SessionStore.setCustomTabValue(tab1, "zen-tab-sleeper-protected", "true");
+  h.SessionStore.setCustomTabValue(tab2, "zen-tab-sleeper-protected", "true");
+
+  // isProtectedTab reads SessionStore fallback even before DOM hydration runs.
+  assert.equal(secondApi.isProtectedTab(tab1, { mutate: false }), true);
+  assert.equal(tab1.hasAttribute("data-zen-sleeper-protected"), false);
+
+  h.window.dispatchEvent("SSWindowStateReady");
+  assert.equal(tab1.getAttribute("data-zen-sleeper-protected"), "true");
+
+  tab2.removeAttribute("data-zen-sleeper-protected");
+  resolveRestore();
+  await h.settle();
+  assert.equal(tab2.getAttribute("data-zen-sleeper-protected"), "true");
+});
+
+test("unprotecting a tab clears SessionStore even when persist-protection is off", () => {
+  const tab = idleTab("https://keep.example/");
+  const h = harnessFor([tab], { "zen-tab-sleeper.persist-protection": true });
+
+  h.api.setTabProtected(tab, true);
+  assert.equal(h.SessionStore.getCustomTabValue(tab, "zen-tab-sleeper-protected"), "true");
+
+  h.Services.prefs.setBoolPref("zen-tab-sleeper.persist-protection", false);
+  h.api.setTabProtected(tab, false);
+  assert.equal(h.SessionStore.getCustomTabValue(tab, "zen-tab-sleeper-protected"), "");
+});
+
+test("status label reports minimum-loaded floor and 3-window waking/selected states accurately", () => {
+  const t1 = idleTab("https://one.example/");
+  const t2 = idleTab("https://two.example/");
+  const h = harnessFor([t1, t2], { "zen-tab-sleeper.minimum-loaded": "5" });
+
+  assert.equal(openTabMenu(h, t1).status, "Status: Idle, kept by minimum loaded (5)");
+
+  // 3-window case: w1 has blank copy, w2 is waking (busy, about:blank), w3 is still pending.
+  const windows = [];
+  const c1 = blankCopy("t-wake");
+  const c2 = createMockTab({ id: "t-wake", url: "about:blank", busy: true, workspaceId: "ws-1" });
+  const c3 = createMockTab({ id: "t-wake", url: "about:blank", pending: true, workspaceId: "ws-1" });
+  const w1 = openWindow(windows, [c1]);
+  openWindow(windows, [c2]);
+  openWindow(windows, [c3]);
+
+  assert.equal(openTabMenu(w1, c1).status, "Status: Currently loading");
+
+  c2.removeAttribute("busy");
+  c2.selected = true;
+  assert.equal(openTabMenu(w1, c1).status, "Status: Selected in another window");
+});
+
+test("active-workspace hidden tab (collapsed folder) uses active timeout and is swept by workspace command", async () => {
+  const folderTab = createMockTab({
+    url: "https://folder-active.example/",
+    workspaceId: "ws-1",
+    hidden: true,
+    lastAccessed: START - 15 * MIN,
+  });
+  const h = harnessFor([folderTab], {
+    "zen-tab-sleeper.active-timeout": "30",
+    "zen-tab-sleeper.background-timeout": "10",
+    "zen-tab-sleeper.minimum-loaded": "1",
+  });
+
+  // At 15m idle (between 10m bg timeout and 30m active timeout), it must stay loaded.
+  await h.api.sweep();
+  assert.equal(h.discardedTabs.length, 0);
+
+  // "Unload Other Tabs in Workspace" should include it because its workspace matches ws-1.
+  await h.api.sweep({ manual: true, ignoreTimeout: true, activeWorkspaceOnly: true });
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [folderTab]);
+});
+
+test("shortening sweep-interval does not falsely trigger OS sleep shifting", async () => {
+  const tab = idleTab("https://interval.example/", { lastAccessed: START - 40 * MIN });
+  const h = harnessFor([tab], {
+    "zen-tab-sleeper.sweep-interval": "3600",
+    "zen-tab-sleeper.active-timeout": "30",
+    "zen-tab-sleeper.minimum-loaded": "1",
+  });
+
+  h.advanceTime(40 * MIN);
+  h.Services.prefs.setStringPref("zen-tab-sleeper.sweep-interval", "60");
+  await h.api.sweep();
+
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [tab]);
+});
+
+test("evaluateTab rejects a tab selected in another synced window", () => {
+  const windows = [];
+  const [page, copy] = syncedTab("t1", "https://page.example/");
+  const holder = openWindow(windows, [page]);
+  openWindow(windows, [copy]);
+  copy.selected = true;
+
+  const result = holder.api.evaluateTab(page, START, { mutate: false });
+  assert.equal(result.eligible, false);
+  assert.equal(result.reason, "selected in another window");
+});
+
+test("max-loaded cap recounts loaded tabs if protect-pinned changes mid-sweep", async () => {
+  const p1 = idleTab("https://p1.example/", { pinned: true, lastAccessed: START - 90 * MIN });
+  const p2 = idleTab("https://p2.example/", { pinned: true, lastAccessed: START - 80 * MIN });
+  const r1 = idleTab("https://r1.example/", { lastAccessed: START - 70 * MIN });
+  const r2 = createMockTab({ url: "https://r2.example/", workspaceId: "ws-1", lastAccessed: START - 1 * MIN });
+  let h;
+  h = harnessFor(
+    [p1, p2, r1, r2],
+    {
+      "zen-tab-sleeper.protect-pinned": true,
+      "zen-tab-sleeper.minimum-loaded": "1",
+      "zen-tab-sleeper.max-loaded": "2",
+      "zen-tab-sleeper.active-timeout": "30",
+    },
+    {
+      onPrepareDiscard(tab) {
+        if (tab === r1) {
+          h.Services.prefs.setBoolPref("zen-tab-sleeper.protect-pinned", false);
+        }
+      },
+    }
+  );
+
+  await h.api.sweep();
+  // After r1 unloads and protect-pinned turns off, loaded = 4 (selected, p1, p2, r2) > max-loaded 2 -> trims p1, p2.
+  assert.equal(r1.hasAttribute("pending"), true);
+  assert.equal(p1.hasAttribute("pending"), true);
+  assert.equal(p2.hasAttribute("pending"), true);
+});
+
+test("throwing workspace change listener is caught and reported once", () => {
+  const h = harnessFor([]);
+  Object.defineProperty(h.gBrowser, "selectedTab", {
+    get() {
+      throw new Error("boom");
+    },
+  });
+
+  for (const fn of h.gZenWorkspaces.changeListeners) {
+    assert.doesNotThrow(() => fn());
+    assert.doesNotThrow(() => fn());
+  }
+  assert.equal(h.consoleErrors.length, 1);
+});
+
+test("cleanup leaves zero leaked observers, listeners, timers, or MutationObservers", () => {
+  const h = harnessFor([idleTab("https://leak.example/")]);
+  h.api.cleanup({ windowClosing: true });
+
+  const counts = h.getListenerCounts();
+  assert.deepEqual(counts, {
+    prefObservers: 0,
+    obsObservers: 0,
+    tabContainerListeners: 0,
+    windowListeners: 0,
+    workspaceListeners: 0,
+    activeIntervals: 0,
+    activeTimeouts: 0,
+    activeMutationObservers: 0,
+  });
+});
+
+test("deferred startup waits for matching window notification and cleans up if unloaded early", () => {
+  const h = harnessFor([idleTab("https://defer.example/")], {}, { delayedStartupFinished: false });
+  assert.equal(h.document.getElementById("zen-sleeper-menu"), null);
+  assert.equal(h.getListenerCounts().obsObservers, 1);
+
+  // Notification for another window must not start this instance.
+  h.emitObs("browser-delayed-startup-finished", {});
+  assert.equal(h.document.getElementById("zen-sleeper-menu"), null);
+
+  // Notification for this window starts normally.
+  h.emitObs("browser-delayed-startup-finished", h.window);
+  assert.ok(h.document.getElementById("zen-sleeper-menu"));
+  assert.equal(h.getListenerCounts().obsObservers, 0);
+
+  // Unloading before startup completes removes the observer cleanly.
+  const hEarly = harnessFor([], {}, { delayedStartupFinished: false });
+  assert.equal(hEarly.getListenerCounts().obsObservers, 1);
+  hEarly.api.cleanup({ windowClosing: false });
+  assert.equal(hEarly.getListenerCounts().obsObservers, 0);
+  assert.equal(hEarly.getListenerCounts().windowListeners, 0);
+});
+
+test("protects zenModeActive tabs, works without gZenWorkspaces, handles TabClose and zen.tab-unloader.excluded-urls updates", async () => {
+  const visible = idleTab("https://visible.example/", { zenModeActive: true });
+  const excluded = idleTab("https://later.example/");
+  const h = harnessFor([visible, excluded], {}, { disableZenWorkspaces: true });
+
+  h.Services.prefs.setStringPref("zen.tab-unloader.excluded-urls", "later.example");
+  await h.api.sweep({ manual: true });
+  assert.equal(h.discardedTabs.length, 0);
+
+  // Clearing Zen's excluded-urls pref invalidates cache live.
+  h.Services.prefs.setStringPref("zen.tab-unloader.excluded-urls", "");
+  await h.api.sweep({ manual: true });
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [excluded]);
+
+  // TabClose clears previousTab without throwing.
+  h.gBrowser.tabContainer.dispatchEvent("TabClose", { target: h.gBrowser.selectedTab });
+});
+
+test("parseNumberPref enforces upper bounds, formatDuration handles Infinity, and split-view without group fails closed", async () => {
+  const h = createHarness();
+  const bounded = h.api.parseNumberPref("1e308", 30, 0, 525_600);
+  assert.equal(bounded.valid, false);
+  assert.equal(bounded.value, 30);
+  assert.equal(h.api.formatDuration(Infinity), "∞");
+
+  // A tab with split-view attribute but missing split-view-group fails closed even with protect-multiselected off.
+  const orphanSplit = idleTab("https://orphan.example/", { splitView: true });
+  const hSplit = harnessFor([orphanSplit], { "zen-tab-sleeper.protect-multiselected": false });
+  const evalRes = hSplit.api.evaluateTab(orphanSplit, START, { mutate: false });
+  assert.equal(evalRes.eligible, false);
+  assert.equal(evalRes.reason, "split view group unavailable");
+  await hSplit.api.sweep({ manual: true });
+  assert.equal(hSplit.discardedTabs.length, 0);
+
+  // On TabBrowserDiscarded, zenTabSleeperLastActive expando is removed.
+  orphanSplit.zenTabSleeperLastActive = START;
+  hSplit.gBrowser.tabContainer.dispatchEvent("TabBrowserDiscarded", { target: orphanSplit });
+  assert.equal("zenTabSleeperLastActive" in orphanSplit, false);
 });

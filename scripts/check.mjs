@@ -53,7 +53,9 @@ function stripCssComments(source) {
 for (const jsFile of [
   "zen-tab-sleeper.uc.mjs",
   "tests/zen-tab-sleeper.test.mjs",
+  "tests/scripts.test.mjs",
   "scripts/check.mjs",
+  "scripts/check-updated-at.mjs",
   "scripts/update-theme-timestamp.mjs",
 ]) {
   check(`JS syntax (${jsFile})`, () => {
@@ -88,6 +90,14 @@ check("Manifest validity (theme.json)", () => {
   }
 
   assert(
+    /^[a-z0-9][a-z0-9-]*$/.test(theme.id),
+    `theme.json id "${theme.id}" must be a lowercase kebab-case slug`
+  );
+  assert(
+    theme.homepage.startsWith("https://"),
+    `theme.json homepage "${theme.homepage}" must start with https://`
+  );
+  assert(
     theme.name.length <= 25,
     `theme.json name "${theme.name}" exceeds 25 characters (${theme.name.length})`
   );
@@ -99,6 +109,16 @@ check("Manifest validity (theme.json)", () => {
     /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(theme.version),
     `theme.json version "${theme.version}" is not valid SemVer`
   );
+  if (theme.style !== undefined) {
+    assert(
+      theme.style &&
+        typeof theme.style === "object" &&
+        !Array.isArray(theme.style) &&
+        Object.keys(theme.style).length > 0 &&
+        Object.values(theme.style).every(v => typeof v === "string" && v.trim().length > 0),
+      "theme.json style must be a non-empty object of non-empty string paths"
+    );
+  }
   if (theme.fork !== undefined) {
     assert(
       Array.isArray(theme.fork) &&
@@ -220,9 +240,56 @@ check("Preferences schema & drift (preferences.json <-> zen-tab-sleeper.uc.mjs)"
   }
 
   const script = stripJsComments(readUtf8("zen-tab-sleeper.uc.mjs"));
+  const declaredEntries = new Map();
+  for (const entry of prefs) {
+    if (entry.type === "separator" || entry.type === "text") continue;
+    declaredEntries.set(entry.property.slice(PREF_PREFIX.length), entry);
+  }
+
   const used = new Set();
+  const typeMismatches = [];
+  const defaultMismatches = [];
+
+  for (const match of script.matchAll(/\bboolPref\(\s*"([^"]+)"(?:\s*,\s*(true|false))?\s*\)/g)) {
+    const [, key, rawDefault] = match;
+    used.add(key);
+    const entry = declaredEntries.get(key);
+    if (!entry) continue;
+    if (entry.type !== "checkbox") {
+      typeMismatches.push(`${key} (boolPref vs ${entry.type})`);
+    } else if (rawDefault !== undefined && (rawDefault === "true") !== entry.defaultValue) {
+      defaultMismatches.push(`${key} (code=${rawDefault}, json=${entry.defaultValue})`);
+    }
+  }
+
+  for (const match of script.matchAll(/\bstringPref\(\s*"([^"]+)"(?:\s*,\s*(?:"([^"]*)"|'([^']*)'|String\(([^)]+)\)))?\s*\)/g)) {
+    const [, key, dq, sq, numArg] = match;
+    used.add(key);
+    const entry = declaredEntries.get(key);
+    if (!entry) continue;
+    if (entry.type !== "string" && entry.type !== "dropdown") {
+      typeMismatches.push(`${key} (stringPref vs ${entry.type})`);
+    } else if (numArg === undefined) {
+      const codeDefault = dq ?? sq ?? "";
+      if (codeDefault !== entry.defaultValue) {
+        defaultMismatches.push(`${key} (code=${JSON.stringify(codeDefault)}, json=${JSON.stringify(entry.defaultValue)})`);
+      }
+    }
+  }
+
+  for (const match of script.matchAll(/\bnumberPref\(\s*"([^"]+)"\s*,\s*([\d.]+)/g)) {
+    const [, key, codeDefault] = match;
+    used.add(key);
+    const entry = declaredEntries.get(key);
+    if (!entry) continue;
+    if (entry.type !== "string") {
+      typeMismatches.push(`${key} (numberPref vs ${entry.type})`);
+    } else if (codeDefault !== entry.defaultValue) {
+      defaultMismatches.push(`${key} (code=${JSON.stringify(codeDefault)}, json=${JSON.stringify(entry.defaultValue)})`);
+    }
+  }
+
   const patterns = [
-    /\b(?:boolPref|stringPref|numberPref)\(\s*"([^"]+)"/g,
     /\bPREF\s*\+\s*"([^"]+)"/g,
     /\bServices\.prefs\.(?:get|set)(?:Bool|String|Int)Pref\(\s*"zen-tab-sleeper\.([^"]+)"/g,
   ];
@@ -242,27 +309,35 @@ check("Preferences schema & drift (preferences.json <-> zen-tab-sleeper.uc.mjs)"
     unused.length === 0,
     `preferences.json declares preferences unused by script: ${unused.join(", ")}`
   );
+  assert(
+    typeMismatches.length === 0,
+    `Preference type mismatches: ${typeMismatches.join(", ")}`
+  );
+  assert(
+    defaultMismatches.length === 0,
+    `Preference default mismatches: ${defaultMismatches.join(", ")}`
+  );
 });
 
-// 4. Chrome-context security guardrails
+// 4. Chrome-context security guardrails (scan raw source so regex literals cannot hide code)
 check("Chrome-context security guardrails (zen-tab-sleeper.uc.mjs)", () => {
-  const code = stripJsComments(readUtf8("zen-tab-sleeper.uc.mjs"));
+  const code = readUtf8("zen-tab-sleeper.uc.mjs");
   const forbidden = [
     {
       label: "unsafe HTML/DOM injection sink",
-      regex: /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write(?:ln)?|createContextualFragment)\b/,
+      regex: /\b(?:innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|document\.write(?:ln)?|createContextualFragment|DOMParser|parseFromString)\b/,
     },
     {
-      label: "dynamic code evaluation",
-      regex: /\beval\s*\(|\bnew\s+Function\s*\(|\b(?:setTimeout|setInterval)\s*\(\s*["'`]/,
+      label: "dynamic code evaluation or dynamic import",
+      regex: /\beval\s*\(|\bFunction\s*\(|\bimport\s*\(|\bCu\.evalInSandbox\b|\b(?:setTimeout|setInterval)\s*\(\s*["'`]/,
     },
     {
       label: "network API",
       regex: /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b|\bsendBeacon\b|\bNetUtil\b|\bnsIXMLHttpRequest\b/,
     },
     {
-      label: "filesystem or process execution API",
-      regex: /\bIOUtils\b|\bPathUtils\b|\bOS\.File\b|\bSubprocess\b|\bnsIProcess\b|\bnsILocalFile\b|\bnsIFile\b/,
+      label: "filesystem, process, or XPCOM class API",
+      regex: /\bIOUtils\b|\bPathUtils\b|\bOS\.File\b|\bSubprocess\b|\bnsIProcess\b|\bnsILocalFile\b|\bnsIFile\b|\bComponents\.classes\b|\bCc\[/,
     },
     {
       label: "dynamic script loader",
@@ -283,8 +358,15 @@ check("Chrome-context security guardrails (zen-tab-sleeper.uc.mjs)", () => {
 // 5. CSS external-resource guardrail
 check("Offline CSS guardrail (userChrome.css)", () => {
   const css = stripCssComments(readUtf8("userChrome.css"));
-  const externalUrl = css.match(/url\(\s*["']?https?:|@import\s+["']?https?:/i);
-  assert(!externalUrl, `userChrome.css must not load remote URLs (found "${externalUrl?.[0]}")`);
+  for (const match of css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) {
+    const target = match[1].trim();
+    assert(
+      /^(?:chrome|data):/i.test(target),
+      `userChrome.css url() must use chrome: or data: (found "${target}")`
+    );
+  }
+  const externalImport = css.match(/@import\s+(?:url\(\s*)?["']?(?:https?:|\/\/)/i);
+  assert(!externalImport, `userChrome.css must not load remote @import (found "${externalImport?.[0]}")`);
 });
 
 // 6. CSS <-> script attribute contract
@@ -326,6 +408,26 @@ check("CSS attribute contract (userChrome.css <-> zen-tab-sleeper.uc.mjs)", () =
     missingValues.length === 0,
     `userChrome.css matches attribute values not found in script: ${missingValues.join(", ")}`
   );
+
+  // Verify every dimming selector covers both native unloaded states ([pending] and [discarded])
+  // while preserving the synced-window loaded exclusion and selected-tab exclusion.
+  const dimSelectors = [...cssCode.matchAll(/:root\[data-zen-sleeper-dim\][^{]+/g)].map(m =>
+    m[0].trim()
+  );
+  assert(
+    dimSelectors.length >= 4,
+    `Expected at least 4 :root[data-zen-sleeper-dim] rules in userChrome.css, found ${dimSelectors.length}`
+  );
+  for (const selector of dimSelectors) {
+    assert(
+      selector.includes("[pending]") &&
+        selector.includes("[discarded]") &&
+        selector.includes(':not([data-zen-sleeper-page="loaded"])') &&
+        selector.includes('[data-zen-sleeper-page="unloaded"]') &&
+        selector.includes(":not([selected])"),
+      `Dimming selector missing required state contract: ${selector}`
+    );
+  }
 });
 
 // 7. MPL-2.0 header check
@@ -335,7 +437,9 @@ check("MPL-2.0 source headers", () => {
     "zen-tab-sleeper.uc.mjs",
     "userChrome.css",
     "tests/zen-tab-sleeper.test.mjs",
+    "tests/scripts.test.mjs",
     "scripts/check.mjs",
+    "scripts/check-updated-at.mjs",
     "scripts/update-theme-timestamp.mjs",
   ]) {
     const content = readUtf8(file);
@@ -347,6 +451,20 @@ check("MPL-2.0 source headers", () => {
     }
   }
   assert(missing.length === 0, `Missing MPL-2.0 header in: ${missing.join(", ")}`);
+});
+
+// 8. Pre-commit hook executable mode check
+check("Pre-commit hook executable mode (.githooks/pre-commit)", () => {
+  if (!fs.existsSync(path.join(ROOT, ".git"))) return;
+  const output = execFileSync("git", ["ls-files", "--stage", ".githooks/pre-commit"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  assert(
+    output.startsWith("100755 "),
+    `.githooks/pre-commit must be tracked with mode 100755 (got "${output}")`
+  );
 });
 
 for (const item of passed) {
