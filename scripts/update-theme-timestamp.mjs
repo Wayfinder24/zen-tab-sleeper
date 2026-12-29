@@ -68,7 +68,7 @@ function formatUtcIsoSecond(date = new Date()) {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-function updateThemeTimestamp({ stagedOnly = false } = {}) {
+export function updateThemeTimestamp({ stagedOnly = false } = {}) {
   const raw = fs.readFileSync(THEME_PATH, "utf8");
   const theme = JSON.parse(raw);
 
@@ -94,9 +94,13 @@ function updateThemeTimestamp({ stagedOnly = false } = {}) {
     throw new Error('Could not find an "updatedAt" string field in theme.json');
   }
 
-  const nextTimestamp = formatUtcIsoSecond();
+  const prevUpdatedMs = Date.parse(theme.updatedAt);
+  const nowSecMs = Math.floor(Date.now() / 1000) * 1000;
+  const nextMs = Number.isNaN(prevUpdatedMs)
+    ? nowSecMs
+    : Math.max(nowSecMs, prevUpdatedMs + 1000);
+  const nextTimestamp = formatUtcIsoSecond(new Date(nextMs));
   const createdMs = Date.parse(theme.createdAt);
-  const nextMs = Date.parse(nextTimestamp);
 
   if (!Number.isNaN(createdMs) && nextMs < createdMs) {
     throw new Error(
@@ -121,17 +125,21 @@ function updateThemeTimestamp({ stagedOnly = false } = {}) {
   console.log(`Updated theme.json updatedAt -> ${nextTimestamp}`);
 }
 
-const args = new Set(process.argv.slice(2));
-if (args.has("--help") || args.has("-h")) {
-  console.log("Usage: node scripts/update-theme-timestamp.mjs [--staged]");
-  process.exit(0);
-}
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const args = new Set(process.argv.slice(2));
+  if (args.has("--help") || args.has("-h")) {
+    console.log("Usage: node scripts/update-theme-timestamp.mjs [--staged]");
+    process.exit(0);
+  }
 
-try {
-  updateThemeTimestamp({ stagedOnly: args.has("--staged") });
-} catch (error) {
-  console.error(
-    `[update-theme-timestamp] ${error instanceof Error ? error.message : String(error)}`
-  );
-  process.exit(1);
+  try {
+    updateThemeTimestamp({ stagedOnly: args.has("--staged") });
+  } catch (error) {
+    console.error(
+      `[update-theme-timestamp] ${error instanceof Error ? error.message : String(error)}`
+    );
+    process.exit(1);
+  }
 }

@@ -9,9 +9,37 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ZERO_SHA = /^0+$/;
+
+function normalizeRelPath(relPath) {
+  return relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function getWatchedModFiles(theme) {
+  const files = new Set();
+  if (!theme || typeof theme !== "object") return files;
+  if (typeof theme.preferences === "string" && theme.preferences.trim()) {
+    files.add(normalizeRelPath(theme.preferences));
+  }
+  if (theme.style && typeof theme.style === "object") {
+    for (const stylePath of Object.values(theme.style)) {
+      if (typeof stylePath === "string" && stylePath.trim()) {
+        files.add(normalizeRelPath(stylePath));
+      }
+    }
+  }
+  if (theme.scripts && typeof theme.scripts === "object") {
+    for (const scriptPath of Object.keys(theme.scripts)) {
+      if (scriptPath.trim()) {
+        files.add(normalizeRelPath(scriptPath));
+      }
+    }
+  }
+  return files;
+}
 
 function parseArgs(argv) {
   let base = process.env.BASE_SHA || "";
@@ -56,14 +84,37 @@ export function checkUpdatedAt({ base, head, cwd = ROOT }) {
     return { skipped: true, ok: true };
   }
 
-  const changed = runGit(["diff", "--name-only", base, head, "--", "zen-tab-sleeper.uc.mjs"], cwd);
-  if (!changed) {
-    console.log("Skipping updatedAt check: zen-tab-sleeper.uc.mjs did not change.");
+  let compareBase = base;
+  try {
+    const mergeBase = runGit(["merge-base", base, head], cwd);
+    if (mergeBase) compareBase = mergeBase;
+  } catch {
+    // Fall back to base if no common ancestor is available locally.
+  }
+
+  const baseTheme = JSON.parse(runGit(["show", `${compareBase}:theme.json`], cwd));
+  const headTheme = JSON.parse(runGit(["show", `${head}:theme.json`], cwd));
+  const watchedFiles = [
+    ...new Set([...getWatchedModFiles(baseTheme), ...getWatchedModFiles(headTheme)]),
+  ];
+
+  const changedList = watchedFiles.length
+    ? runGit(["diff", "--name-only", compareBase, head, "--", ...watchedFiles], cwd)
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+    : [];
+
+  const { updatedAt: _baseUpdatedAt, ...baseRest } = baseTheme;
+  const { updatedAt: _headUpdatedAt, ...headRest } = headTheme;
+  const themeMetadataChanged = !isDeepStrictEqual(baseRest, headRest);
+
+  const touched = [...changedList, ...(themeMetadataChanged ? ["theme.json"] : [])];
+  if (touched.length === 0) {
+    console.log("Skipping updatedAt check: no mod files changed.");
     return { skipped: true, ok: true };
   }
 
-  const baseTheme = JSON.parse(runGit(["show", `${base}:theme.json`], cwd));
-  const headTheme = JSON.parse(runGit(["show", `${head}:theme.json`], cwd));
   const baseMs = Date.parse(baseTheme.updatedAt);
   const headMs = Date.parse(headTheme.updatedAt);
 
@@ -74,7 +125,7 @@ export function checkUpdatedAt({ base, head, cwd = ROOT }) {
   }
   if (headMs <= baseMs) {
     throw new Error(
-      `zen-tab-sleeper.uc.mjs changed but theme.json updatedAt did not increase ` +
+      `Mod file(s) changed (${touched.join(", ")}) but theme.json updatedAt did not increase ` +
         `(base="${baseTheme.updatedAt}", head="${headTheme.updatedAt}")`
     );
   }
