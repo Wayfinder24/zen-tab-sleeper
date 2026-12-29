@@ -21,7 +21,7 @@
   height: 6px;
   border-radius: 50%;
   background-color: light-dark(#976500, #e5b95c);
-  box-shadow: 0 0 0 1.5px light-dark(#f0f0f4, #1c1b22);
+  box-shadow: 0 0 0 1.5px var(--zen-colors-primary, light-dark(#f0f0f4, #1c1b22));
   pointer-events: none;
   z-index: 2;
 }
@@ -31,25 +31,31 @@
  * its full color and opacity. !important overrides Firefox/Zen author fadeOutExplicitlyUnloadedTabs rules because
  * Sine loads userChrome.css as a user sheet.
  * With window sync, data-zen-sleeper-page says whether any window holds the page, which [pending]/[discarded] alone cannot. */
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]) .tab-content {
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-glance-tab]) .tab-content {
   opacity: 1 !important;
 }
 
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]) :is(
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-glance-tab]) :is(
   .tab-icon-pending,
   .tab-icon-overlay,
   .tab-label-container
 ) {
   opacity: 0.3 !important;
+}
+
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-glance-tab]) :is(
+  .tab-icon-pending,
+  .tab-icon-overlay
+) {
   filter: grayscale(100%) !important;
 }
 
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-pinned-changed="true"]:not([zen-essential]):has(.tab-reset-pin-button:hover)) .tab-icon-image {
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-glance-tab]):not([zen-pinned-changed="true"]:not([zen-essential]):has(.tab-reset-pin-button:hover)) .tab-icon-image {
   opacity: 0.3 !important;
   filter: grayscale(100%) !important;
 }
 
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):hover :is(
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-glance-tab]):hover :is(
   .tab-icon-pending,
   .tab-icon-overlay,
   .tab-label-container
@@ -57,10 +63,10 @@
   opacity: 0.55 !important;
 }
 
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-pinned-changed="true"]:not([zen-essential]):has(.tab-reset-pin-button:hover)):hover .tab-icon-image {
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-glance-tab]):not([zen-pinned-changed="true"]:not([zen-essential]):has(.tab-reset-pin-button:hover)):hover .tab-icon-image {
   opacity: 0.55 !important;
 }
 
-:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]) .tab-label {
+:root[data-zen-sleeper-dim] .tabbrowser-tab:is(:is([pending], [discarded]):not([data-zen-sleeper-page="loaded"]), [data-zen-sleeper-page="unloaded"]):not([selected]):not([zen-empty-tab]):not([zen-glance-tab]) .tab-label {
   opacity: 1 !important;
 }

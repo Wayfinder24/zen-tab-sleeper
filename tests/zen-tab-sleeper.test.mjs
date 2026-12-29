@@ -99,6 +99,8 @@ function createMockTab(opts = {}) {
   if (opts.essential) attrs.set("zen-essential", "true");
   if (opts.empty) attrs.set("zen-empty-tab", "true");
   if (opts.glance) attrs.set("glance-id", "g1");
+  if (opts.zenGlanceTab) attrs.set("zen-glance-tab", "true");
+  if (opts.hasActiveGlance) attrs.set("has-active-glance", "true");
   if (opts.splitView) attrs.set("split-view", "true");
   if (opts.soundPlaying) attrs.set("soundplaying", "true");
   if (opts.pip) attrs.set("pictureinpicture", "true");
@@ -107,6 +109,29 @@ function createMockTab(opts = {}) {
   if (opts.protected) attrs.set("data-zen-sleeper-protected", "true");
   if (opts.devtoolsAttr) attrs.set("devtools-open", "true");
   if (opts.undiscardable) attrs.set("undiscardable", "true");
+  if (opts.crashed) attrs.set("crashed", "true");
+
+  const dialogs = opts.dialog ? [{}] : [];
+  const contentDialogs = opts.contentDialog ? [{}] : [];
+  const tabDialogBox =
+    opts.tabDialogBox !== undefined
+      ? opts.tabDialogBox
+      : opts.dialog || opts.contentDialog
+        ? {
+            _tabDialogManager: {
+              _dialogs: dialogs,
+              get hasDialogs() {
+                return this._dialogs.length > 0;
+              },
+            },
+            _contentDialogManager: {
+              _dialogs: contentDialogs,
+              get hasDialogs() {
+                return this._dialogs.length > 0;
+              },
+            },
+          }
+        : undefined;
 
   const tab = {
     localName: "tab",
@@ -116,6 +141,8 @@ function createMockTab(opts = {}) {
     selected: Boolean(opts.selected),
     // Zen pins every Essential.
     pinned: Boolean(opts.pinned || opts.essential),
+    ...(opts.documentGlobal !== undefined ? { documentGlobal: opts.documentGlobal } : {}),
+    ...(opts.ownerGlobal !== undefined ? { ownerGlobal: opts.ownerGlobal } : {}),
     get undiscardable() {
       return attrs.has("undiscardable");
     },
@@ -134,10 +161,13 @@ function createMockTab(opts = {}) {
     linkedBrowser: {
       currentURI: opts.url ? { spec: opts.url } : null,
       zenModeActive: Boolean(opts.zenModeActive),
+      isRemoteBrowser:
+        opts.isRemoteBrowser ?? (opts.url ? /^https?:/i.test(opts.url) : true),
       // A leave-page handler: "prompts" would ask the user, "quiet" would not.
       beforeUnload: opts.beforeUnload ?? null,
-      dialogs: opts.dialog ? [{}] : [],
-      contentDialogs: opts.contentDialog ? [{}] : [],
+      dialogs,
+      contentDialogs,
+      tabDialogBox,
       hasStreams: Boolean(opts.stream),
       peerConnection: Boolean(opts.peerConnection),
       get hasBeforeUnload() {
@@ -219,6 +249,7 @@ function createHarness(options = {}) {
   const unloadListeners = [];
   const activeMutationObservers = new Set();
   let getTabDialogBoxCalls = 0;
+  let getElementByIdCalls = 0;
   let wmEnumCount = 0;
   let isPrivate = Boolean(options.isPrivate);
   const devToolsTabs = new Set(options.devToolsTabs ?? []);
@@ -239,7 +270,6 @@ function createHarness(options = {}) {
       );
     },
     selectedTab: storedTabs.find(t => t.selected) || storedTabs[0] || null,
-    contextTab: null,
     tabContainer,
     async prepareDiscardBrowser(tab) {
       preparedTabs.push(tab);
@@ -321,6 +351,7 @@ function createHarness(options = {}) {
       ? undefined
       : {
           activeWorkspace,
+          ...(options.wsPromiseInitialized ? { promiseInitialized: options.wsPromiseInitialized } : {}),
           get allStoredTabs() {
             return storedTabs;
           },
@@ -334,6 +365,7 @@ function createHarness(options = {}) {
         };
 
   const SessionStore = {
+    ...(options.sessionStorePromise ? { promiseAllWindowsRestored: options.sessionStorePromise } : {}),
     setCustomTabValue(tab, key, val) {
       if (!customTabValues.has(tab)) customTabValues.set(tab, new Map());
       customTabValues.get(tab).set(key, String(val));
@@ -417,6 +449,7 @@ function createHarness(options = {}) {
   const document = {
     documentElement,
     getElementById(id) {
+      getElementByIdCalls++;
       return registry.get(id) || storedTabs.find(t => t.id === id) || null;
     },
     createXULElement(tag) {
@@ -427,11 +460,11 @@ function createHarness(options = {}) {
   const windowListeners = new Map();
   const windowObj = {
     gBrowser,
-    gZenWorkspaces,
-    SessionStore,
-    DevToolsShim,
+    ...(gZenWorkspaces ? { gZenWorkspaces } : {}),
+    ...(options.omitSessionStore ? {} : { SessionStore }),
+    ...(options.omitDevToolsShim ? {} : { DevToolsShim }),
     ...(PrivateBrowsingUtils ? { PrivateBrowsingUtils } : {}),
-    webrtcUI: { browserHasStreams: browser => browser.hasStreams },
+    ...(options.omitWebRTCUI ? {} : { webrtcUI: { browserHasStreams: browser => browser.hasStreams } }),
     TabContextMenu: { contextTab: null },
     gBrowserInit: { delayedStartupFinished: options.delayedStartupFinished ?? true },
     setInterval(fn, ms) {
@@ -478,18 +511,6 @@ function createHarness(options = {}) {
       return windows.values();
     },
   };
-  if (options.useTabDialogBoxMap) {
-    gBrowser._tabDialogBoxMap = new WeakMap();
-    for (const tab of storedTabs) {
-      const b = tab.linkedBrowser;
-      if (b?.dialogs?.length || b?.contentDialogs?.length) {
-        gBrowser._tabDialogBoxMap.set(b, {
-          _tabDialogManager: { _dialogs: b.dialogs },
-          _contentDialogManager: { _dialogs: b.contentDialogs },
-        });
-      }
-    }
-  }
 
   let api = null;
   const FakeDate = class extends Date {
@@ -561,6 +582,10 @@ function createHarness(options = {}) {
       wmEnumCount = 0;
     },
     getTabDialogBoxCalls: () => getTabDialogBoxCalls,
+    getElementByIdCalls: () => getElementByIdCalls,
+    resetGetElementByIdCalls() {
+      getElementByIdCalls = 0;
+    },
     getActiveMutationObservers: () => activeMutationObservers.size,
     emitTabIdMutation(tab) {
       for (const observer of [...activeMutationObservers]) {
@@ -587,6 +612,13 @@ function createHarness(options = {}) {
     consoleLogs,
     activeIntervals,
     activeTimeouts,
+    runIntervals() {
+      const entries = [...activeIntervals.values()];
+      for (const entry of entries) {
+        entry.fn();
+      }
+      return entries.length;
+    },
     runPendingTimeouts(filterMs = null) {
       const entries = [...activeTimeouts.entries()];
       let count = 0;
@@ -1700,7 +1732,7 @@ test("split-view guard blocks on content-modal dialogs and cools down on asyncPe
   await h1.api.sweep({ manual: true });
   await h1.settle();
   assert.equal(h1.discardedTabs.length, 0);
-  assert.ok(h1.getTabDialogBoxCalls() > 0);
+  assert.equal(h1.getTabDialogBoxCalls(), 0);
 
   h1.Services.prefs.setBoolPref("zen-tab-sleeper.force-discard", true);
   await h1.api.sweep({ manual: true });
@@ -2048,7 +2080,7 @@ test("an unsplit tab with an open content dialog (alert/confirm/prompt) is kept 
   await h.api.sweep();
   assert.equal(h.discardedTabs.length, 0);
   assert.equal(tab.hasAttribute("discarded"), false);
-  assert.ok(h.getTabDialogBoxCalls() > 0);
+  assert.equal(h.getTabDialogBoxCalls(), 0);
 
   // Enters cooldown instead of re-flushing every sweep.
   h.preparedTabs.length = 0;
@@ -2590,11 +2622,12 @@ test("active-workspace hidden tab (collapsed folder) uses active timeout and is 
 });
 
 test("shortening sweep-interval does not falsely trigger OS sleep shifting", async () => {
-  const tab = idleTab("https://interval.example/", { lastAccessed: START - 40 * MIN });
+  const tab = idleTab("https://interval.example/", { lastAccessed: START });
   const h = harnessFor([tab], {
     "zen-tab-sleeper.sweep-interval": "3600",
     "zen-tab-sleeper.active-timeout": "30",
     "zen-tab-sleeper.minimum-loaded": "1",
+    "zen-tab-sleeper.debug": true,
   });
 
   h.advanceTime(40 * MIN);
@@ -2602,6 +2635,10 @@ test("shortening sweep-interval does not falsely trigger OS sleep shifting", asy
   await h.api.sweep();
 
   assert.deepEqual(h.discardedTabs.map(d => d.tab), [tab]);
+  assert.equal(
+    h.consoleLogs.some(args => String(args[1]).includes("Detected OS sleep/clock jump")),
+    false
+  );
 });
 
 test("evaluateTab rejects a tab selected in another synced window", () => {
@@ -2738,4 +2775,599 @@ test("parseNumberPref enforces upper bounds, formatDuration handles Infinity, an
   orphanSplit.zenTabSleeperLastActive = START;
   hSplit.gBrowser.tabContainer.dispatchEvent("TabBrowserDiscarded", { target: orphanSplit });
   assert.equal("zenTabSleeperLastActive" in orphanSplit, false);
+});
+
+test("plain unsplit tab runs async beforeunload check, aborts if selected while pending, and survives throwing getter", async () => {
+  // Case A: plain tab (force-discard off) calls asyncPermitUnload("dontUnload") before discardBrowser.
+  const actions = [];
+  const prompting = idleTab("https://prompt.example/", { beforeUnload: "prompts" });
+  prompting.linkedBrowser.asyncPermitUnload = async action => {
+    actions.push(action);
+    return { permitUnload: false };
+  };
+  const hA = harnessFor([prompting], { "zen-tab-sleeper.force-discard": false });
+
+  await hA.api.sweep();
+  assert.deepEqual(actions, ["dontUnload"]);
+  assert.equal(hA.discardedTabs.length, 0);
+  hA.preparedTabs.length = 0;
+  hA.advanceTime(MIN);
+  await hA.api.sweep();
+  assert.equal(hA.preparedTabs.length, 0);
+
+  // Case B: tab selected while asyncPermitUnload is pending must not be discarded.
+  let resolvePermit;
+  const raceTab = idleTab("https://race.example/", { beforeUnload: "quiet" });
+  raceTab.linkedBrowser.asyncPermitUnload = () =>
+    new Promise(resolve => {
+      resolvePermit = resolve;
+    });
+  const hB = harnessFor([raceTab], { "zen-tab-sleeper.force-discard": false });
+  const sweepPromise = hB.api.sweep();
+  await hB.settle();
+  raceTab.selected = true;
+  hB.gBrowser.selectedTab = raceTab;
+  resolvePermit({ permitUnload: true });
+  await sweepPromise;
+  assert.equal(hB.discardedTabs.length, 0);
+
+  // Case C: throwing hasBeforeUnload getter cools down cleanly without aborting the sweep.
+  const broken = idleTab("https://broken.example/", { lastAccessed: START - 90 * MIN });
+  Object.defineProperty(broken.linkedBrowser, "hasBeforeUnload", {
+    get() {
+      throw new Error("browsing context destroyed");
+    },
+  });
+  const healthy = idleTab("https://healthy.example/", { lastAccessed: START - 60 * MIN });
+  const hC = harnessFor([broken, healthy]);
+
+  await hC.api.sweep();
+  assert.deepEqual(hC.discardedTabs.map(d => d.tab), [healthy]);
+  assert.equal(hC.consoleErrors.length, 0);
+  hC.preparedTabs.length = 0;
+  hC.advanceTime(MIN);
+  await hC.api.sweep();
+  assert.equal(hC.preparedTabs.includes(broken), false);
+});
+
+test("same-window guard uses documentGlobal when ownerGlobal is undefined", async () => {
+  const stayTab = idleTab("https://stay.example/", { lastAccessed: START - 90 * MIN });
+  const movedTab = idleTab("https://moved.example/", { lastAccessed: START - 80 * MIN });
+  stayTab.isConnected = true;
+  movedTab.isConnected = true;
+
+  const h = harnessFor([stayTab, movedTab], { "zen-tab-sleeper.minimum-loaded": "0" }, {
+    onPrepareDiscard(tab) {
+      if (tab === movedTab) {
+        movedTab.documentGlobal = {};
+      }
+    },
+  });
+  stayTab.documentGlobal = h.window;
+  movedTab.documentGlobal = h.window;
+  assert.equal(stayTab.ownerGlobal, undefined);
+  assert.equal(movedTab.ownerGlobal, undefined);
+
+  await h.api.sweep({ manual: true, ignoreTimeout: true, activeWorkspaceOnly: true });
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [stayTab]);
+});
+
+test("long sweep with overlapping timer ticks does not falsely trigger OS sleep shifting", async () => {
+  let releaseFlush;
+  const slowTab = idleTab("https://slow.example/", { lastAccessed: START - 60 * MIN });
+  const soonTab = createMockTab({
+    url: "https://soon.example/",
+    workspaceId: "ws-1",
+    lastAccessed: START - 28 * MIN,
+  });
+
+  const h = harnessFor(
+    [slowTab, soonTab],
+    {
+      "zen-tab-sleeper.sweep-interval": "60",
+      "zen-tab-sleeper.active-timeout": "30",
+      "zen-tab-sleeper.minimum-loaded": "1",
+      "zen-tab-sleeper.debug": true,
+    },
+    {
+      onPrepareDiscard(tab) {
+        if (tab === slowTab) {
+          return new Promise(resolve => {
+            releaseFlush = resolve;
+          });
+        }
+      },
+    }
+  );
+
+  const firstSweep = h.api.sweep();
+  await h.settle();
+  for (let i = 0; i < 3; i++) {
+    h.advanceTime(MIN);
+    h.runIntervals();
+  }
+  releaseFlush();
+  await firstSweep;
+
+  h.advanceTime(MIN);
+  await h.api.sweep();
+
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [slowTab, soonTab]);
+  assert.equal(
+    h.consoleLogs.some(args => String(args[1]).includes("Detected OS sleep/clock jump")),
+    false
+  );
+});
+
+test("startup defers sweep timer until SessionStore and gZenWorkspaces settle, re-syncs previousTab, and honors safety timeout", async () => {
+  let resolveSS;
+  let resolveWS;
+  const ssPromise = new Promise(resolve => {
+    resolveSS = resolve;
+  });
+  const wsPromise = new Promise(resolve => {
+    resolveWS = resolve;
+  });
+  const initialSelected = createMockTab({ url: "https://initial.example/", selected: true, workspaceId: "ws-1" });
+  const restoredSelected = createMockTab({ url: "https://restored.example/", workspaceId: "ws-1" });
+  const other = createMockTab({ url: "https://other.example/", workspaceId: "ws-1" });
+
+  // Case A: gZenWorkspaces arrives late; settling attaches listener and re-syncs previousTab.
+  const hA = harnessFor(
+    [initialSelected, restoredSelected, other],
+    { "zen-tab-sleeper.sweep-interval": "60" },
+    { disableZenWorkspaces: true, sessionStorePromise: ssPromise }
+  );
+  assert.equal(hA.activeIntervals.size, 0);
+  assert.equal(hA.getActiveTimeouts(), 1);
+
+  const lateListeners = new Set();
+  hA.window.gZenWorkspaces = {
+    activeWorkspace: "ws-1",
+    allStoredTabs: hA.storedTabs,
+    addChangeListeners(fn) {
+      lateListeners.add(fn);
+    },
+    removeChangeListeners(fn) {
+      lateListeners.delete(fn);
+    },
+  };
+  hA.gBrowser.selectedTab = restoredSelected;
+  restoredSelected.selected = true;
+  initialSelected.selected = false;
+
+  resolveSS();
+  await hA.settle();
+  await hA.settle();
+
+  assert.equal(hA.getActiveTimeouts(), 0);
+  assert.equal(hA.activeIntervals.size, 1);
+  assert.equal(lateListeners.size, 1);
+
+  hA.advanceTime(5_000);
+  restoredSelected.selected = false;
+  other.selected = true;
+  hA.gBrowser.selectedTab = other;
+  hA.gBrowser.tabContainer.dispatchEvent("TabSelect");
+  assert.equal(hA.api.getLastActive(restoredSelected), START + 5_000);
+
+  // Case B: hung startup promise triggers safety timeout after 10s, and cleanup clears it cleanly.
+  const neverSS = new Promise(() => {});
+  const hB = harnessFor([initialSelected], {}, { sessionStorePromise: neverSS, wsPromiseInitialized: wsPromise });
+  assert.equal(hB.activeIntervals.size, 0);
+  assert.equal(hB.getActiveTimeouts(), 1);
+  hB.runPendingTimeouts(10_000);
+  assert.equal(hB.getActiveTimeouts(), 0);
+  assert.equal(hB.activeIntervals.size, 1);
+
+  const hC = harnessFor([initialSelected], {}, { sessionStorePromise: new Promise(() => {}) });
+  assert.equal(hC.getActiveTimeouts(), 1);
+  hC.api.cleanup({ windowClosing: true });
+  assert.equal(hC.getActiveTimeouts(), 0);
+  assert.equal(hC.activeIntervals.size, 0);
+});
+
+test("hasOpenTabDialogs never allocates TabDialogBox, skips creating getters, and fails closed once on bad box shape", async () => {
+  // Case A: clean tab with undefined tabDialogBox never invokes gBrowser.getTabDialogBox.
+  const clean = idleTab("https://clean.example/");
+  const hA = harnessFor([clean]);
+  await hA.api.sweep();
+  assert.deepEqual(hA.discardedTabs.map(d => d.tab), [clean]);
+  assert.equal(hA.getTabDialogBoxCalls(), 0);
+
+  // Case B: existing tabDialogBox blocks unload without calling creating getters.
+  let getterCalls = 0;
+  const dialogBox = {
+    getTabDialogManager() {
+      getterCalls++;
+      return { hasDialogs: true };
+    },
+    getContentDialogManager() {
+      getterCalls++;
+      return { hasDialogs: true };
+    },
+    _tabDialogManager: { hasDialogs: false, _dialogs: [] },
+    _contentDialogManager: { hasDialogs: true, _dialogs: [{}] },
+  };
+  const withDialog = idleTab("https://dialog.example/", { tabDialogBox: dialogBox });
+  const hB = harnessFor([withDialog]);
+  await hB.api.sweep();
+  assert.equal(hB.discardedTabs.length, 0);
+  assert.equal(getterCalls, 0);
+  assert.equal(hB.getTabDialogBoxCalls(), 0);
+
+  // Case C: unrecognized or throwing existing tabDialogBox fails closed and logs once.
+  const unknownBox = idleTab("https://unknown-box.example/", { tabDialogBox: { _newManager: {} } });
+  const throwingBox = idleTab("https://throw-box.example/", { tabDialogBox: null });
+  Object.defineProperty(throwingBox.linkedBrowser, "tabDialogBox", {
+    get() {
+      throw new Error("dialog box boom");
+    },
+  });
+  const hC = harnessFor([unknownBox, throwingBox]);
+  await hC.api.sweep({ manual: true });
+  await hC.api.sweep({ manual: true });
+  assert.equal(hC.discardedTabs.length, 0);
+  assert.equal(hC.consoleErrors.length, 2);
+});
+
+test("Sine reload preserves lastActive, sleep shift, media grace, and decline cooldown, then clears transient prop", async () => {
+  const idle = createMockTab({ url: "https://idle.example/", workspaceId: "ws-1", lastAccessed: START - 5 * MIN });
+  const media = createMockTab({
+    url: "https://media.example/",
+    workspaceId: "ws-1",
+    soundPlaying: true,
+    lastAccessed: START - 45 * MIN,
+  });
+  const declined = createMockTab({ url: "https://declined.example/", workspaceId: "ws-1", lastAccessed: START - 40 * MIN });
+  const declineTabs = new Set([declined]);
+  const h = harnessFor([idle, media, declined], {
+    "zen-tab-sleeper.active-timeout": "30",
+    "zen-tab-sleeper.minimum-loaded": "1",
+    "zen-tab-sleeper.sweep-interval": "60",
+  }, { declineTabs });
+
+  // Simulate a 10m OS sleep jump (shifts idle from START-5m to START+4m),
+  // stop media playback (restarts media idle timer to now), and decline unloading declined (15m cooldown).
+  h.advanceTime(10 * MIN);
+  await h.api.sweep();
+  const shiftedIdle = h.api.getLastActive(idle);
+  assert.equal(shiftedIdle, START + 4 * MIN);
+  assert.equal(h.preparedTabs.includes(declined), true);
+  assert.equal(h.discardedTabs.length, 0);
+
+  media.soundPlaying = false;
+  media.removeAttribute("soundplaying");
+  h.gBrowser.tabContainer.dispatchEvent("TabAttrModified", {
+    target: media,
+    detail: { changed: ["soundplaying"] },
+  });
+  const mediaGraceAt = h.getNow();
+  assert.equal(h.api.getLastActive(media), mediaGraceAt);
+
+  // Unload mod (Sine rebuildMods) -> transient state saved, one unified fallback timer armed.
+  h.modUnload();
+  assert.ok(idle._zenTabSleeperReloadState);
+  assert.ok(media._zenTabSleeperReloadState);
+  assert.ok(declined._zenTabSleeperReloadState);
+  assert.equal(h.getActiveTimeouts(), 1);
+
+  // Re-import in the same window with FakeDate so Date.now() stays aligned.
+  let reloadedApi = null;
+  const FakeDate = class extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [h.getNow()]));
+    }
+    static now() {
+      return h.getNow();
+    }
+  };
+  vm.runInNewContext(SCRIPT_SOURCE, {
+    window: h.window,
+    document: h.document,
+    gBrowser: h.gBrowser,
+    Services: h.Services,
+    Date: FakeDate,
+    URL,
+    Set,
+    Map,
+    WeakMap,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    queueMicrotask,
+    console: { log() {}, error() {} },
+    __ZEN_TAB_SLEEPER_TEST_HOOK__(exported) {
+      reloadedApi = exported;
+    },
+  }, { filename: "zen-tab-sleeper.uc.mjs" });
+
+  assert.equal(h.getActiveTimeouts(), 0);
+  assert.equal("_zenTabSleeperReloadState" in idle, false);
+  assert.equal("_zenTabSleeperReloadState" in media, false);
+  assert.equal("_zenTabSleeperReloadState" in declined, false);
+  assert.equal(reloadedApi.getLastActive(idle), shiftedIdle);
+  assert.equal(reloadedApi.getLastActive(media), mediaGraceAt);
+
+  // Next sweep 1m later honors preserved sleep shift, media grace, and decline cooldown.
+  h.preparedTabs.length = 0;
+  h.advanceTime(MIN);
+  await reloadedApi.sweep();
+  assert.equal(h.preparedTabs.length, 0);
+  assert.equal(h.discardedTabs.length, 0);
+
+  // Disabling without re-import clears transient properties when fallback timer fires.
+  reloadedApi.cleanup({ windowClosing: false });
+  assert.ok(idle._zenTabSleeperReloadState);
+  h.runPendingTimeouts(2_000);
+  assert.equal("_zenTabSleeperReloadState" in idle, false);
+});
+
+test("crashed and non-remote tabs are rejected early without prepareDiscardBrowser or backoff", async () => {
+  const crashed = idleTab("https://crashed.example/", { crashed: true });
+  const nonRemote = idleTab("https://parent.example/", { isRemoteBrowser: false });
+  const h = harnessFor([crashed, nonRemote]);
+
+  assert.equal(h.api.evaluateTab(crashed, START).reason, "not discardable");
+  assert.equal(h.api.evaluateTab(nonRemote, START).reason, "not discardable");
+
+  await h.api.sweep();
+  assert.equal(h.preparedTabs.length, 0);
+  assert.equal(h.discardedTabs.length, 0);
+});
+
+test("ChromeUtils.importESModule fallbacks load SessionStore (moz-src), DevToolsShim, PrivateBrowsingUtils, and webrtcUI", async () => {
+  const imported = [];
+  const debugged = idleTab("https://devtools.example/");
+  const streamTab = idleTab("https://stream.example/", { stream: true });
+  const keepTab = idleTab("https://keep.example/");
+  const ssMap = new WeakMap();
+  const ChromeUtils = {
+    importESModule(uri) {
+      imported.push(uri);
+      if (uri === "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs") {
+        return {
+          SessionStore: {
+            setCustomTabValue(t, k, v) {
+              if (!ssMap.has(t)) ssMap.set(t, new Map());
+              ssMap.get(t).set(k, String(v));
+            },
+            getCustomTabValue(t, k) {
+              return ssMap.get(t)?.get(k) || "";
+            },
+            deleteCustomTabValue(t, k) {
+              ssMap.get(t)?.delete(k);
+            },
+          },
+        };
+      }
+      if (uri === "chrome://devtools-startup/content/DevToolsShim.sys.mjs") {
+        return {
+          DevToolsShim: {
+            isInitialized: () => true,
+            hasToolboxForTab: t => t === debugged,
+          },
+        };
+      }
+      if (uri === "resource://gre/modules/PrivateBrowsingUtils.sys.mjs") {
+        return { PrivateBrowsingUtils: { isWindowPrivate: () => false } };
+      }
+      if (uri === "resource:///modules/webrtcUI.sys.mjs") {
+        return { webrtcUI: { browserHasStreams: b => Boolean(b?.hasStreams) } };
+      }
+      throw new Error(`Unexpected module URI: ${uri}`);
+    },
+  };
+
+  const h = harnessFor(
+    [debugged, streamTab, keepTab],
+    {},
+    {
+      omitSessionStore: true,
+      omitDevToolsShim: true,
+      omitPrivateBrowsingUtils: true,
+      omitWebRTCUI: true,
+      ChromeUtils,
+    }
+  );
+
+  h.api.setTabProtected(keepTab, true);
+  assert.equal(ssMap.get(keepTab)?.get("zen-tab-sleeper-protected"), "true");
+
+  await h.api.sweep();
+  assert.equal(h.discardedTabs.length, 0);
+  assert.deepEqual(
+    imported.sort(),
+    [
+      "chrome://devtools-startup/content/DevToolsShim.sys.mjs",
+      "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+      "resource:///modules/webrtcUI.sys.mjs",
+      "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+    ]
+  );
+});
+
+test("Zen Glance protects zen-glance-tab previews and has-active-glance parent tabs", async () => {
+  const glanceTab = idleTab("https://preview.example/", { zenGlanceTab: true });
+  const parentTab = idleTab("https://parent.example/", { hasActiveGlance: true });
+  const regular = idleTab("https://regular.example/");
+  const h = harnessFor([glanceTab, parentTab, regular], {
+    "zen-tab-sleeper.active-timeout": "30",
+    "zen-tab-sleeper.minimum-loaded": "1",
+  });
+
+  // zen-glance-tab without glance-id is treated as placeholder/Glance and excluded from floor count.
+  assert.equal(h.api.evaluateTab(glanceTab, START).reason, "placeholder or glance");
+  assert.equal(h.api.isLoaded(glanceTab), false);
+  assert.equal(h.api.isCountedForMinimum(glanceTab), false);
+  openTabMenu(h, glanceTab);
+  assert.equal(h.document.getElementById("zen-sleeper-protect").disabled, true);
+
+  // has-active-glance parent stays loaded, refreshes lastActive, and remains protectable.
+  openTabMenu(h, parentTab);
+  assert.equal(h.document.getElementById("zen-sleeper-protect").disabled, false);
+  assert.equal(h.api.evaluateTab(parentTab, START, { mutate: false }).reason, "active glance parent");
+
+  await h.api.sweep();
+  assert.deepEqual(h.discardedTabs.map(d => d.tab), [regular]);
+  assert.equal(h.api.getLastActive(parentTab), START);
+
+  // Once Glance closes, the parent unloads normally after its refreshed idle timeout elapses.
+  parentTab.removeAttribute("has-active-glance");
+  for (let i = 0; i < 31; i++) {
+    h.advanceTime(MIN);
+    await h.api.sweep();
+  }
+  assert.equal(h.discardedTabs.some(d => d.tab === parentTab), true);
+});
+
+test("multi-window isBackgroundWorkspace honors active workspaces in other synced windows", async () => {
+  const windows = [];
+  const page = createMockTab({
+    id: "t-ws2",
+    url: "https://ws2.example/",
+    workspaceId: "ws-2",
+    lastAccessed: START - 15 * MIN,
+  });
+  const copy = createMockTab({
+    id: "t-ws2",
+    url: "about:blank",
+    workspaceId: "ws-2",
+    linkedPanel: "",
+  });
+  const prefs = {
+    "zen-tab-sleeper.active-timeout": "30",
+    "zen-tab-sleeper.background-timeout": "10",
+    "zen-tab-sleeper.minimum-loaded": "1",
+  };
+  const w1 = harnessFor([page], prefs, { windows, activeWorkspace: "ws-1" });
+  const w2 = harnessFor([copy], prefs, { windows, activeWorkspace: "ws-2" });
+
+  // While w2 is viewing ws-2, w1 applies the 30m active timeout (not 10m background timeout).
+  await w1.api.sweep();
+  assert.equal(w1.discardedTabs.length, 0);
+  assert.equal(openTabMenu(w2, copy).status, "Status: Sleeps in ~15m");
+
+  // "Unload Other Tabs in Workspace" in w1 stays scoped to w1's local active workspace (ws-1).
+  await w1.api.sweep({ manual: true, ignoreTimeout: true, activeWorkspaceOnly: true });
+  assert.equal(w1.discardedTabs.length, 0);
+
+  // Once w2 switches away from ws-2, w1 treats ws-2 as background and unloads at 15m > 10m.
+  w2.gZenWorkspaces.activeWorkspace = "ws-3";
+  await w1.api.sweep();
+  assert.deepEqual(w1.discardedTabs.map(d => d.tab), [page]);
+});
+
+test("isCountedForMinimum excludes crashed and zen-glance-tab tabs but counts selected synced about:blank", () => {
+  const windows = [];
+  const crashed = idleTab("https://crashed.example/", { crashed: true });
+  const glance = idleTab("https://glance.example/", { zenGlanceTab: true });
+  const selectedBlank = createMockTab({ id: "t-sel", url: "about:blank", selected: true, workspaceId: "ws-1" });
+  const unselectedBlank = createMockTab({ id: "t-unsel", url: "about:blank", workspaceId: "ws-1" });
+  const w1 = harnessFor([crashed, glance, unselectedBlank], {}, { windows });
+  w1.storedTabs.push(selectedBlank);
+  openWindow(windows, [
+    createMockTab({ id: "t-sel", url: "about:blank", pending: true, workspaceId: "ws-1" }),
+    createMockTab({ id: "t-unsel", url: "https://other.example/", workspaceId: "ws-1" }),
+  ]);
+
+  assert.equal(w1.api.isCountedForMinimum(crashed), false);
+  assert.equal(w1.api.isCountedForMinimum(glance), false);
+  assert.equal(w1.api.isCountedForMinimum(selectedBlank), true);
+  assert.equal(w1.api.isCountedForMinimum(unselectedBlank), false);
+});
+
+test("context menu status indicates when max-loaded cap may trim a tab before timeout", async () => {
+  const t1 = createMockTab({ url: "https://t1.example/", workspaceId: "ws-1", lastAccessed: START - 5 * MIN });
+  const t2 = createMockTab({ url: "https://t2.example/", workspaceId: "ws-1", lastAccessed: START - 4 * MIN });
+  const t3 = createMockTab({ url: "https://t3.example/", workspaceId: "ws-1", lastAccessed: START - 3 * MIN });
+  const h = harnessFor([t1, t2, t3], {
+    "zen-tab-sleeper.active-timeout": "60",
+    "zen-tab-sleeper.max-loaded": "2",
+    "zen-tab-sleeper.minimum-loaded": "1",
+  });
+
+  // 4 loaded (selected + t1, t2, t3) > max-loaded 2.
+  assert.equal(openTabMenu(h, t1).status, "Status: May trim on next sweep (max loaded: 2)");
+
+  // Also applies when timeout is disabled (0m).
+  h.Services.prefs.setStringPref("zen-tab-sleeper.active-timeout", "0");
+  assert.equal(openTabMenu(h, t1).status, "Status: May trim on next sweep (max loaded: 2)");
+
+  // After sweep trims down to 2 loaded tabs, remaining tabs revert to normal timeout status.
+  h.Services.prefs.setStringPref("zen-tab-sleeper.active-timeout", "60");
+  await h.api.sweep();
+  assert.equal(openTabMenu(h, t3).status, "Status: Sleeps in ~57m");
+});
+
+test("sweep caches tabCopies lookups per tab and skips markPageState loop in single-window mode", async () => {
+  const windows = [];
+  const tabsA = [];
+  const tabsB = [];
+  for (let i = 0; i < 30; i++) {
+    tabsA.push(createMockTab({ id: `s-${i}`, url: `https://site-${i}.example/`, workspaceId: "ws-1", lastAccessed: START - 5 * MIN }));
+    tabsB.push(createMockTab({ id: `s-${i}`, url: "about:blank", workspaceId: "ws-1", linkedPanel: "" }));
+  }
+  const w1 = openWindow(windows, tabsA, { "zen-tab-sleeper.active-timeout": "30", "zen-tab-sleeper.minimum-loaded": "5" });
+  const w2 = openWindow(windows, tabsB, { "zen-tab-sleeper.active-timeout": "30", "zen-tab-sleeper.minimum-loaded": "5" });
+
+  w2.resetGetElementByIdCalls();
+  await w1.api.sweep();
+  assert.ok(
+    w2.getElementByIdCalls() <= 35,
+    `expected <= 35 getElementById calls for 30 synced tabs, got ${w2.getElementByIdCalls()}`
+  );
+
+  // Closing w2 transitions w1 back to single-window mode; subsequent sweeps skip markPageState churn.
+  w2.close();
+  const solo = tabsA[0];
+  let setAttrCalls = 0;
+  const origSetAttr = solo.setAttribute;
+  solo.setAttribute = (name, val) => {
+    if (name === "data-zen-sleeper-page") setAttrCalls++;
+    origSetAttr(name, val);
+  };
+  await w1.api.sweep();
+  await w1.api.sweep();
+  assert.equal(setAttrCalls, 0);
+  assert.equal(solo.hasAttribute("data-zen-sleeper-page"), false);
+});
+
+test("adoptTab late SessionStore hydration and media-stop grace propagate across synced windows", async () => {
+  // Single-window adoptTab: SessionStore value arrives in microtask after TabOpen.
+  const adopted = createMockTab({ url: "https://adopted.example/", workspaceId: "ws-1" });
+  const hSingle = harnessFor([]);
+  hSingle.storedTabs.push(adopted);
+  hSingle.gBrowser.tabContainer.dispatchEvent("TabOpen", { target: adopted });
+  assert.equal(adopted.hasAttribute("data-zen-sleeper-protected"), false);
+  hSingle.SessionStore.setCustomTabValue(adopted, "zen-tab-sleeper-protected", "true");
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.equal(adopted.getAttribute("data-zen-sleeper-protected"), "true");
+
+  // Also hydrates on TabSelect if SessionStore value arrives even later.
+  const adoptedLate = createMockTab({ url: "https://adopted-late.example/", workspaceId: "ws-1" });
+  hSingle.storedTabs.push(adoptedLate);
+  hSingle.SessionStore.setCustomTabValue(adoptedLate, "zen-tab-sleeper-protected", "true");
+  hSingle.gBrowser.selectedTab = adoptedLate;
+  adoptedLate.selected = true;
+  hSingle.gBrowser.tabContainer.dispatchEvent("TabSelect");
+  assert.equal(adoptedLate.getAttribute("data-zen-sleeper-protected"), "true");
+
+  // Media-stop grace stamps synced copies in other windows.
+  const windows = [];
+  const [page, copy] = syncedTab("t-media", "https://media.example/", { soundPlaying: true });
+  const w1 = openWindow(windows, [page]);
+  openWindow(windows, [copy]);
+
+  w1.advanceTime(12_000);
+  page.soundPlaying = false;
+  page.removeAttribute("soundplaying");
+  w1.gBrowser.tabContainer.dispatchEvent("TabAttrModified", {
+    target: page,
+    detail: { changed: ["soundplaying"] },
+  });
+  assert.equal(w1.api.getLastActive(page), START + 12_000);
+  assert.equal(copy.zenTabSleeperLastActive, START + 12_000);
 });
