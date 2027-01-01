@@ -1,9 +1,7 @@
 /*
  * Copyright (c) 2026 Wayfinder24
  *
- * This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ * SPDX-License-Identifier: MIT
  */
 
 import { execFileSync } from "node:child_process";
@@ -633,8 +631,8 @@ export function runChecks(root = ROOT) {
     }
   });
 
-  // 7. MPL-2.0 header check
-  check("MPL-2.0 source headers", () => {
+  // 7. MIT header check
+  check("MIT source headers", () => {
     const missing = [];
     for (const file of [
       "zen-tab-sleeper.uc.mjs",
@@ -647,13 +645,13 @@ export function runChecks(root = ROOT) {
     ]) {
       const content = readUtf8(file);
       const hasHeader =
-        /Mozilla Public[\s*]+License, v\. 2\.0/.test(content) &&
-        content.includes("https://mozilla.org/MPL/2.0/");
+        content.includes("Copyright (c) 2026 Wayfinder24") &&
+        content.includes("SPDX-License-Identifier: MIT");
       if (!hasHeader) {
         missing.push(file);
       }
     }
-    assert(missing.length === 0, `Missing MPL-2.0 header in: ${missing.join(", ")}`);
+    assert(missing.length === 0, `Missing MIT header in: ${missing.join(", ")}`);
   });
 
   // 8. Pre-commit hook executable mode check

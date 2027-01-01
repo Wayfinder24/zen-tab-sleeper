@@ -10,7 +10,7 @@
   "fork": ["zen"],
   "supportsUnload": true,
   "createdAt": "2026-12-27T16:17:00Z",
-  "updatedAt": "2026-12-28T19:12:08Z",
+  "updatedAt": "2027-01-01T14:26:52Z",
   "preferences": "preferences.json",
   "style": {
     "chrome": "userChrome.css"

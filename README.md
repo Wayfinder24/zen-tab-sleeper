@@ -124,4 +124,4 @@ node --test
 
 ## License
 
-Copyright © 2026 Wayfinder24. Licensed under the [Mozilla Public License 2.0](LICENSE).
+Copyright © 2026 Wayfinder24. Licensed under the [MIT License](LICENSE).
